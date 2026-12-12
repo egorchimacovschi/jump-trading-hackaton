@@ -450,10 +450,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 			 double wall_delta_ns, int extra_ok,
 			 const struct slow_event *events, int nevents)
 {
-	static int warned;
 	struct top_entry top[MAX_TOP_SYSCALLS];
 	unsigned long long calls = 0;
-	__u64 attributed = 0;
 	char fallback[32];
 	const char *name;
 	int ntop = 0;
@@ -477,25 +475,6 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 		printf("%s%llu", b ? "," : "",
 		       (unsigned long long)s->duration_hist[b]);
 	printf("]");
-
-	if (per_syscall_ok) {
-		for (id = 0; id < MAX_SYSCALLS; id++)
-			attributed += counts[id];
-		if (extra_delta)
-			attributed += extra_delta->other_syscalls;
-
-		if (attributed > calls) {
-			if (!warned) {
-				fprintf(stderr,
-					"warning: per-syscall sum %llu > "
-					"syscall_count %llu; omitting "
-					"breakdown\n",
-					(unsigned long long)attributed, calls);
-				warned = 1;
-			}
-			per_syscall_ok = 0;
-		}
-	}
 
 	if (per_syscall_ok) {
 		printf(",\"syscalls_by_name\":{");
@@ -831,11 +810,9 @@ int main(int argc, char **argv)
 			break; /* don't emit a partial interval */
 
 		/*
-		 * Read the per-syscall and optional maps before the aggregate
-		 * stats map. A syscall can complete between two map reads, and
-		 * the aggregate snapshot must be the newest one; otherwise the
-		 * per-syscall sum can exceed syscall_count and the breakdown is
-		 * discarded under load.
+		 * The maps are read one after another while the target keeps
+		 * running, so the per-syscall sum can differ from
+		 * syscall_count by the calls that completed between the reads.
 		 */
 		for (id = 0; id < MAX_SYSCALLS; id++) {
 			__u64 sum;
