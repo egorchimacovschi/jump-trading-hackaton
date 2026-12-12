@@ -19,3 +19,7 @@ venv/
 
 # Local logs
 *.log
+
+# Generated submission snapshots (keep artifacts/README.md tracked)
+/artifacts/committed-results/
+/artifacts/runs/

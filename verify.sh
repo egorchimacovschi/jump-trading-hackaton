@@ -118,7 +118,7 @@ else
 	warn "clang-format not installed; formatting not checked"
 fi
 
-for script in run.sh improve_data.sh verify.sh; do
+for script in run.sh improve_data.sh verify.sh submission.sh; do
 	if [ -f "$script" ]; then
 		if bash -n "$script" 2>/tmp/verify-sh.out; then
 			pass "bash syntax: $script"
@@ -140,6 +140,42 @@ if command -v shellcheck >/dev/null 2>&1; then
 	rm -f /tmp/verify-sc.out
 else
 	info "shellcheck not installed; shell lint skipped"
+fi
+
+# ---------------------------------------------------------------- GUI
+section "Dashboard GUI"
+if [ -f gui/observer_gui.py ]; then
+	if python3 -m py_compile gui/observer_gui.py 2>/tmp/verify-gui.out; then
+		pass "gui: observer_gui.py compiles"
+	else
+		fail "gui: observer_gui.py does not compile"
+		cat /tmp/verify-gui.out
+	fi
+	rm -f /tmp/verify-gui.out
+	for pattern in 'FigureCanvasTkAgg' 'SCENARIOS' 'field_presence'; do
+		if grep -Fq "$pattern" gui/observer_gui.py; then
+			pass "gui: contains $pattern"
+		else
+			fail "gui: missing $pattern"
+		fi
+	done
+	if [ -f gui/README.md ]; then
+		pass "gui: README.md exists"
+	else
+		fail "gui: README.md is missing"
+	fi
+else
+	fail "gui: observer_gui.py is missing"
+fi
+if [ -x submission.sh ]; then
+	pass "submission: build-and-run script is executable"
+else
+	fail "submission: submission.sh is missing or not executable"
+fi
+if grep -Fq 'RESULTS_DIR' run.sh && grep -Fq 'RESULTS_DIR' submission.sh; then
+	pass "submission: run outputs can be redirected away from results/"
+else
+	fail "submission: RESULTS_DIR redirection is missing"
 fi
 
 # ---------------------------------------------------------------- workload integrity
@@ -267,6 +303,10 @@ if [ -f REPORT.md ]; then
 	check_report "Which IPC mechanism makes the most system calls" "answers the IPC/syscall question"
 	check_report_re 'why does the .?shm.? variant behave differently' "answers the shm question"
 	check_report "How does the histogram change between" "answers the histogram question"
+	check_report "Team 9" "identifies team 9"
+	check_report_re 'GUI|dashboard' "documents the dashboard feature"
+	check_report_re 'LLM' "documents LLM assistance"
+	check_report "submission.sh" "documents the submission runner"
 	if grep -Fq "results/" REPORT.md; then
 		pass "REPORT references results/"
 	else
@@ -385,7 +425,9 @@ fi
 # ---------------------------------------------------------------- submission state
 section "Submission state"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-	for file in REPORT.md run.sh improve_data.sh scripts/plot_results.py plots/index.html; do
+	for file in README.md REPORT.md run.sh submission.sh improve_data.sh \
+		scripts/plot_results.py plots/index.html gui/observer_gui.py \
+		gui/README.md artifacts/README.md; do
 		if git ls-files --error-unmatch "$file" >/dev/null 2>&1; then
 			pass "tracked: $file"
 		else
@@ -405,7 +447,8 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		warn "$tracked_logs result log file(s) are committed"
 	fi
 	dirty=$(git status --porcelain --untracked-files=all -- \
-		observer REPORT.md run.sh improve_data.sh results scripts plots verify.sh)
+		observer README.md REPORT.md run.sh submission.sh improve_data.sh \
+		results scripts plots verify.sh gui artifacts/README.md)
 	if [ -z "$dirty" ]; then
 		pass "required deliverables are committed"
 	else

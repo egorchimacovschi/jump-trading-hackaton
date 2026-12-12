@@ -6,6 +6,7 @@
 # Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
 #
 # Environment:
+#   RESULTS_DIR      output directory (default: results/)
 #   MAX_RUN_SECONDS  cap for the observed workload (default 30; 0 = no cap)
 #   SETTLE_SECONDS   wait after the target exits before stopping the observer
 #                    (default 1.2) so the final interval is emitted
@@ -71,9 +72,14 @@ cd "$root"
 bazel build //... >/dev/null
 
 bin=$root/bazel-bin
-out=$root/results/$workload-$ipc-$role.json
-log=$root/results/$workload-$ipc-$role.log
-mkdir -p "$root/results"
+RESULTS_DIR=${RESULTS_DIR:-$root/results}
+case $RESULTS_DIR in
+/*) ;;
+*) RESULTS_DIR=$root/$RESULTS_DIR ;;
+esac
+out=$RESULTS_DIR/$workload-$ipc-$role.json
+log=$RESULTS_DIR/$workload-$ipc-$role.log
+mkdir -p "$RESULTS_DIR"
 
 pids=()
 observer_pid=

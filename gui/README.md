@@ -18,6 +18,12 @@ The window has:
 
 The GUI only reads `results/*.json`; it does not invent missing fields. Existing
 results lack the bonus fields, so those panels show a clear notice until a
-privileged run regenerates the JSON. Running a scenario uses `run.sh` and needs
-root (or a cached `sudo -n` session); if that is unavailable the GUI copies the
-exact command to the clipboard instead of trying to ask for a password.
+privileged run regenerates the JSON. Running a scenario invokes `run.sh` as the
+normal user and needs a cached sudo session for the observer. Authenticate once
+with `sudo -v` in a terminal before pressing **Rulează selecția**, or use the
+copied command in a terminal. Do not start the GUI or `run.sh` with `sudo`:
+only the observer needs root.
+
+The committed result directory is never modified by the run button; see
+[`../submission.sh`](../submission.sh) for a wrapper that writes new runs to
+`artifacts/runs/` and keeps `results/` untouched.

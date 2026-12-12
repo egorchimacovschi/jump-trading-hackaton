@@ -671,13 +671,12 @@ class ObserverGui:
 
     def _command_string(self):
         workload, ipc, role = self.selected or ("?", "?", "?")
-        prefix = "" if os.geteuid() == 0 else "sudo "
+        prefix = "" if os.geteuid() == 0 else "sudo -v && "
         return f"{prefix}./run.sh {workload} {ipc} {role}"
 
     def _command_list(self):
         workload, ipc, role = self.selected
-        prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
-        return prefix + [str(ROOT / "run.sh"), workload, ipc, role]
+        return [str(ROOT / "run.sh"), workload, ipc, role]
 
     def _sudo_noninteractive(self):
         if os.geteuid() == 0:
@@ -705,7 +704,8 @@ class ObserverGui:
                 "Observerul are nevoie de root pentru eBPF.\n\n"
                 "Comanda a fost copiată în clipboard:\n"
                 f"{command}\n\n"
-                "Pornește GUI-ul cu sudo sau rulează comanda într-un terminal.")
+                "Rulează `sudo -v` într-un terminal, apoi apasă din nou.\n"
+                "Nu porni GUI-ul sau run.sh cu sudo: doar observerul cere root.")
             return
         self._start_process(self._command_list(), "run", self.selected)
 

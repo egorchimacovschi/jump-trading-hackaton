@@ -1,5 +1,7 @@
 # eBPF Market Data Observer — Report
 
+**Team 9 — Egor Chimacovschi, Vladislav Tamazlîcari**
+
 ## Executive summary
 
 This submission implements a C/eBPF/libbpf observer that attaches to one target
@@ -13,7 +15,8 @@ The same binary also implements a bonus subset: per-syscall breakdown, top-N
 slowest syscalls, CPU time and utilization, context switches, CPU migrations,
 runnable delay, off-CPU time, user page faults, syscall-level I/O accounting,
 thread lifecycle counters, a bounded ring buffer for slow syscalls, long CLI
-options and result plotting.
+options, result plotting and a Tkinter dashboard for browsing all committed
+scenarios.
 
 The committed 18 result files contain **153 samples, 104 active intervals**,
 with `start_failures = 0` and 6 `unmatched_exits`. The required checks pass:
@@ -98,6 +101,34 @@ optional probes were attached.
   `--slow-threshold-us`, `-v` and `-q` are supported; `./observer PID` remains
   the original 1-second/stdout/Ctrl-C mode. `scripts/plot_results.py` produces
   PNG charts, or dependency-free SVGs.
+* **Dashboard.** `gui/observer_gui.py` is a Tkinter + matplotlib interface over
+  the same JSON files; see below.
+
+### Dashboard GUI
+
+The dashboard is an optional presentation layer, not a second data source. It
+reads `results/*.json`, never invents fields, and makes the collected evidence
+easy to inspect during the presentation:
+
+* 18 scenario buttons cover `market-data`, `cpu-intensive` and `io-intensive`
+  across `shm`, `unix`, `net`, `consumer` and `producer`;
+* the **Dashboard** tab plots syscall rate, duration histogram, per-syscall
+  top-N and CPU utilization;
+* the **Scheduler and waits** tab plots context switches, migrations, runnable
+  delay/off-CPU time and thread lifecycle;
+* the **I/O, faults, slow events** tab plots bytes, operations/errors, page
+  faults and individual slow syscalls;
+* the **Summary** tab reports sample counts, totals, missing bonus groups and
+  the exact command for the selected scenario;
+* run, copy-command, verify, regenerate-plots and open-results controls are
+  available from the sidebar.
+
+The interface labels are in Romanian, the team's working language. It deliberately
+starts without root: `sudo -v` must be run once in a terminal to cache the
+observer privilege, and the GUI then invokes `run.sh` as the normal user. If the
+sudo cache is absent it copies the command instead of asking for a password. It
+does not modify the committed `results/` files; use `submission.sh` when a new
+run must be kept separately.
 
 ### Correctness details
 
@@ -403,6 +434,67 @@ original input on exit. It is a measurement helper, not part of the observer
 runtime; regenerating changes the result tables and should be followed by a
 report update. The committed `results/*.json` are the files used by the tables
 above.
+
+The dashboard is started separately after caching the observer privilege:
+
+```console
+sudo -v
+python3 gui/observer_gui.py
+```
+
+It reads the committed results and does not require root unless the user presses
+the run button.
+
+## Submission artifacts and runner
+
+The submission archive is `9_Egor_Vladislav.zip` (team 9: Egor Chimacovschi and
+Vladislav Tamazlîcari). It contains the full source hierarchy, this report,
+`README.md`, all 18 committed `results/*.json` files, the generated PNG plots,
+and the dashboard and runner scripts.
+
+The 18 files in `results/` are the canonical artifacts used by the tables and
+the GUI. `submission.sh` is the build-and-run script used for a demonstration:
+
+1. it copies `results/` to `artifacts/committed-results/` before anything runs;
+2. it compiles with `bazel build //...`;
+3. it runs one scenario with `RESULTS_DIR=artifacts/runs/<timestamp>/`;
+4. it leaves the submitted `results/` tree untouched.
+
+```console
+sudo -v
+./submission.sh io-intensive net producer
+```
+
+The generated `artifacts/committed-results/` and `artifacts/runs/` directories
+are ignored by Git; `artifacts/README.md` documents the layout. Running the raw
+`./run.sh` still writes to `results/` by default, so the wrapper is preferred
+when demonstrating the project after collecting the submitted data.
+
+## Use of LLM
+
+We used an LLM coding assistant (opencode/Claude-style) as a pair-programming,
+review and documentation tool. It was not used to fabricate measurements. Our
+train of thought and the way we used it were:
+
+1. Read the assignment and support code, identify the six required TODOs, and
+   separate required output from optional bonus work.
+2. Implement the required tracepoint path first, then add bonus features one at
+   a time, checking that the existing JSON fields remain valid.
+3. Ask the LLM to review the BPF map access and snapshot ordering, and to
+   propose edge cases such as an unmatched syscall exit, a failed entry store,
+   a missing optional tracepoint, and a histogram that does not sum correctly.
+4. Use the LLM to help draft the plotting and Tkinter code, then read the diff,
+   compile the files, run `verify.sh`, and exercise the GUI against the committed
+   JSON rather than trusting generated text blindly.
+5. Use it to improve the report structure and wording, while checking every
+   number against `results/*.json` and the live output. The team made the final
+   scope, measurement and correctness decisions and remains responsible for the
+   submission.
+
+The LLM's main contribution was speed of iteration: generating boilerplate,
+suggesting kernel tracepoints and reviewing explanations. The empirical data
+came from the real observer runs, and the analysis distinguishes measured facts
+from limitations and unimplemented bonus items.
 
 ## Notes and limitations
 

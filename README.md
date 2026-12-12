@@ -1,9 +1,12 @@
 # eBPF Market Data Observer
 
-> **Submission status:** the required observer (TODO 1-6) and the analysis are
-> complete, 18 result files are committed, a substantial bonus subset is
-> implemented, and `./verify.sh` reports no required failures. See
-> [REPORT.md](REPORT.md) for measurements, design details and live evidence.
+**Team 9 — Egor Chimacovschi, Vladislav Tamazlîcari**
+
+> **Submission status:** the required observer (TODO 1-6), the analysis and the
+> interactive dashboard are complete, 18 result files are committed, a
+> substantial bonus subset is implemented, and `./verify.sh` reports no required
+> failures. See [REPORT.md](REPORT.md) for measurements, design details, live
+> evidence and LLM usage.
 
 ## Project at a glance
 
@@ -24,7 +27,8 @@ The observer also implements a bonus subset: per-syscall breakdown and top-N,
 CPU time and utilization, context switches, CPU migrations, runnable delay,
 off-CPU time, user page faults, syscall-level I/O accounting, thread lifecycle
 counters, a bounded ring buffer for slow syscalls, long CLI options, and
-PNG/SVG plotting.
+PNG/SVG plotting. A Tkinter dashboard (`gui/`) visualizes all 18 committed
+scenarios and can launch a fresh run without touching the submitted artifacts.
 
 The 18 committed result files contain 153 samples, 104 active intervals,
 `start_failures = 0` and 6 `unmatched_exits`. The main result is structural:
@@ -76,9 +80,12 @@ explain the differences.
 │   ├── observer.h             # types shared by both sides
 │   └── BUILD.bazel
 ├── run.sh                     # build + run one workload with the observer
+├── submission.sh              # compile/run wrapper that preserves results/
 ├── verify.sh                  # static checks and optional live smoke test
 ├── improve_data.sh            # optional long-feed measurement helper
+├── gui/                       # Tkinter dashboard for the 18 scenarios
 ├── results/                   # committed one-JSON-object-per-second samples
+├── artifacts/                 # runtime snapshots, separate from results/
 ├── scripts/plot_results.py    # PNG/SVG plots from results/*.json
 ├── plots/                     # generated charts and index.html
 └── REPORT.md                  # analysis, bonus evidence and limitations
@@ -169,6 +176,7 @@ and live evidence where available.
 | Ring buffer for slow syscalls | Implemented |
 | CLI interval/duration/output/threshold and `-v`/`-q` | Implemented |
 | Result plotting (PNG with SVG fallback) | Implemented |
+| Interactive dashboard with 18-scenario selection and run controls | Implemented |
 | RSS, minor/major fault split, block I/O latency, per-resource I/O, stack traces | Not implemented |
 | Multi-process trees, observer-overhead measurement, application metrics, tool comparison, new scenarios | Not implemented |
 
@@ -213,6 +221,12 @@ The project targets the course Ubuntu VM and was built and verified with Bazel
    ls /sys/kernel/btf/vmlinux    # the kernel must expose BTF type information
    ```
 
+4. Optional, for the dashboard: install Tkinter and matplotlib.
+
+   ```console
+   sudo apt install -y python3-tk python3-matplotlib
+   ```
+
 ### Build, run and verify
 
 Build everything from the directory holding `MODULE.bazel`:
@@ -229,7 +243,8 @@ Run a workload together with the observer:
 
 `run.sh` builds the workspace, starts the producer and consumer in the variant
 directory, attaches the observer to the chosen PID and writes one JSON object per
-second to `results/<workload>-<ipc>-<role>.json`.
+second to `results/<workload>-<ipc>-<role>.json`. Set
+`RESULTS_DIR=/path/to/output` to write somewhere else.
 
 Run the checks:
 
@@ -286,6 +301,51 @@ Useful targets:
 | market-data | `md-{shm,unix,net}-{producer,consumer}` |
 | cpu-intensive | `cpuint-{shm,unix,net}-{producer,consumer}` |
 | io-intensive | `io-{shm,unix,net}-{producer,consumer}` |
+
+### Dashboard GUI
+
+The optional dashboard is a dark-themed Tkinter application:
+
+```console
+sudo -v          # cache the observer's privilege, then run as your user
+python3 gui/observer_gui.py
+```
+
+It loads the 18 committed `results/*.json` files and provides:
+
+* a scenario selector for every workload/IPC/role combination;
+* dashboard, scheduler/wait, and I/O/page-fault/slow-event tabs;
+* a summary tab with totals, missing bonus fields and the exact run command;
+* buttons to run a scenario, copy the command, run `verify.sh`, regenerate the
+  plots, and open `plots/index.html` or `results/`.
+
+The dashboard only reads the JSON it is given and does not invent missing
+fields. The committed results use the required schema, so bonus panels explain
+that a privileged regeneration is needed. Start the GUI as your normal user; the
+observer is the only component that needs root.
+
+### Submission runner and preserved artifacts
+
+`submission.sh` is the build-and-run entry point used for a demonstration. It
+compiles the project, snapshots the committed `results/` into
+`artifacts/committed-results/`, and writes the new JSON/log to
+`artifacts/runs/<timestamp>/`. The submitted `results/` tree is not modified:
+
+```console
+sudo -v
+./submission.sh io-intensive net producer
+```
+
+The generated `artifacts/committed-results/` and `artifacts/runs/` directories
+are intentionally untracked; `artifacts/README.md` explains the layout.
+
+## Submission package
+
+Team 9 archive name: **`9_Egor_Vladislav.zip`**. The archive contains the code
+hierarchy, `README.md`, `REPORT.md`, all 18 committed `results/*.json` files, the
+dashboard under `gui/`, plots, and the build/run scripts (`run.sh`,
+`submission.sh`, `verify.sh`). The report documents the LLM-assisted workflow,
+the GUI feature, measurement method, analysis and limitations.
 
 ## Grading
 
