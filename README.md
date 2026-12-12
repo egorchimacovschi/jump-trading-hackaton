@@ -69,6 +69,7 @@ bazel build //...
 ```
 
 ### 3. Run the GUI (interactive dashboard)
+![alt text](image.png)
 
 ```console
 python3 gui/observer_gui.py
