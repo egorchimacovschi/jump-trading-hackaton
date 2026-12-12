@@ -45,6 +45,20 @@ struct {
 	__type(value, __u64);
 } syscall_max_ns SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct extra_stats);
+} extra_stats SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32);
+	__type(value, struct thread_state);
+} thread_state SEC(".maps");
+
 static __always_inline bool is_target(__u64 pid_tgid)
 {
 	return (pid_tgid >> 32) == target_tgid;
@@ -55,6 +69,13 @@ static __always_inline struct syscall_stats *this_cpu_stats(void)
 	__u32 zero = 0;
 
 	return bpf_map_lookup_elem(&stats, &zero);
+}
+
+static __always_inline struct extra_stats *this_cpu_extra(void)
+{
+	__u32 zero = 0;
+
+	return bpf_map_lookup_elem(&extra_stats, &zero);
 }
 
 static __always_inline __u32 duration_bucket(__u64 ns)
@@ -76,6 +97,8 @@ int on_sys_enter(void *ctx)
 	__u64 pid_tgid;
 	__u64 ts;
 	struct syscall_stats *s;
+	struct thread_state *state;
+	__u32 tid;
 
 	pid_tgid = bpf_get_current_pid_tgid();
 	if (!is_target(pid_tgid))
@@ -87,6 +110,18 @@ int on_sys_enter(void *ctx)
 		if (s)
 			s->start_failures++;
 	}
+
+	tid = pid_tgid;
+	state = bpf_map_lookup_elem(&thread_state, &tid);
+	if (!state) {
+		struct thread_state init = {};
+
+		init.last_on_cpu_ns = ts;
+		init.state = THREAD_RUNNING;
+		bpf_map_update_elem(&thread_state, &tid, &init, BPF_NOEXIST);
+	} else if (state->state == THREAD_RUNNING && !state->last_on_cpu_ns) {
+		state->last_on_cpu_ns = ts;
+	}
 	return 0;
 }
 
@@ -97,6 +132,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	__u64 *start;
 	__u64 delta;
 	struct syscall_stats *s;
+	struct extra_stats *extra;
 	__u32 bucket;
 	long id;
 	__u32 sid;
@@ -111,6 +147,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	s = this_cpu_stats();
 	if (!s)
 		return 0;
+	extra = this_cpu_extra();
 
 	start = bpf_map_lookup_elem(&syscall_start, &pid_tgid);
 	if (!start) {
@@ -144,6 +181,38 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		max = bpf_map_lookup_elem(&syscall_max_ns, &sid);
 		if (max && delta > *max)
 			*max = delta;
+	} else if (extra) {
+		extra->other_syscalls++;
+	}
+
+	if (extra) {
+		if (id == SYSCALL_ID_READ) {
+			extra->io_operations++;
+			if (ctx->ret >= 0)
+				extra->read_bytes += ctx->ret;
+			else
+				extra->io_errors++;
+		} else if (id == SYSCALL_ID_WRITE) {
+			extra->io_operations++;
+			if (ctx->ret >= 0)
+				extra->write_bytes += ctx->ret;
+			else
+				extra->io_errors++;
+		} else if (id == SYSCALL_ID_RECVFROM ||
+			   id == SYSCALL_ID_RECVMSG) {
+			extra->io_operations++;
+			if (ctx->ret >= 0)
+				extra->read_bytes += ctx->ret;
+			else
+				extra->io_errors++;
+		} else if (id == SYSCALL_ID_SENDTO ||
+			   id == SYSCALL_ID_SENDMSG) {
+			extra->io_operations++;
+			if (ctx->ret >= 0)
+				extra->write_bytes += ctx->ret;
+			else
+				extra->io_errors++;
+		}
 	}
 
 	return 0;
@@ -153,11 +222,164 @@ SEC("tracepoint/sched/sched_process_exit")
 int on_thread_exit(void *ctx)
 {
 	__u64 pid_tgid;
+	__u64 now;
+	__u32 tid;
+	struct thread_state *state;
+	struct extra_stats *extra;
 
+	(void)ctx;
 	pid_tgid = bpf_get_current_pid_tgid();
 	if (!is_target(pid_tgid))
 		return 0;
 
+	tid = pid_tgid;
+	now = bpf_ktime_get_ns();
+	state = bpf_map_lookup_elem(&thread_state, &tid);
+	extra = this_cpu_extra();
+	if (state && extra) {
+		if (state->last_on_cpu_ns && now > state->last_on_cpu_ns)
+			extra->cpu_time_ns += now - state->last_on_cpu_ns;
+		if (state->state == THREAD_OFFCPU && state->off_cpu_since_ns &&
+		    now > state->off_cpu_since_ns)
+			extra->off_cpu_ns += now - state->off_cpu_since_ns;
+		extra->thread_exits++;
+		bpf_map_delete_elem(&thread_state, &tid);
+	}
+
 	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+	return 0;
+}
+
+SEC("tracepoint/sched/sched_switch")
+int on_sched_switch(struct trace_event_raw_sched_switch *ctx)
+{
+	__u64 now = bpf_ktime_get_ns();
+	struct extra_stats *extra = this_cpu_extra();
+	struct thread_state *prev;
+	struct thread_state *next;
+	__u32 prev_pid = ctx->prev_pid;
+	__u32 next_pid = ctx->next_pid;
+
+	if (!extra)
+		return 0;
+
+	prev = bpf_map_lookup_elem(&thread_state, &prev_pid);
+	if (prev) {
+		if (prev->last_on_cpu_ns && now > prev->last_on_cpu_ns)
+			extra->cpu_time_ns += now - prev->last_on_cpu_ns;
+		prev->last_on_cpu_ns = 0;
+		extra->context_switches++;
+		if (ctx->prev_state == 0) {
+			prev->state = THREAD_RUNNABLE;
+			prev->runnable_since_ns = now;
+			prev->off_cpu_since_ns = 0;
+		} else {
+			prev->state = THREAD_OFFCPU;
+			prev->off_cpu_since_ns = now;
+			prev->runnable_since_ns = 0;
+		}
+	}
+
+	next = bpf_map_lookup_elem(&thread_state, &next_pid);
+	if (next) {
+		if (next->state == THREAD_RUNNABLE) {
+			if (next->runnable_since_ns &&
+			    now > next->runnable_since_ns)
+				extra->runnable_delay_ns +=
+					now - next->runnable_since_ns;
+		} else if (next->state == THREAD_OFFCPU) {
+			if (next->off_cpu_since_ns &&
+			    now > next->off_cpu_since_ns)
+				extra->off_cpu_ns +=
+					now - next->off_cpu_since_ns;
+		}
+		next->state = THREAD_RUNNING;
+		next->last_on_cpu_ns = now;
+		next->runnable_since_ns = 0;
+		next->off_cpu_since_ns = 0;
+	}
+
+	return 0;
+}
+
+SEC("tracepoint/sched/sched_migrate_task")
+int on_sched_migrate_task(struct trace_event_raw_sched_migrate_task *ctx)
+{
+	__u32 pid = ctx->pid;
+	struct thread_state *state;
+	struct extra_stats *extra;
+
+	state = bpf_map_lookup_elem(&thread_state, &pid);
+	extra = this_cpu_extra();
+	if (state && extra)
+		extra->cpu_migrations++;
+
+	return 0;
+}
+
+SEC("tracepoint/sched/sched_wakeup")
+int on_sched_wakeup(struct trace_event_raw_sched_wakeup_template *ctx)
+{
+	__u32 pid = ctx->pid;
+	__u64 now;
+	struct thread_state *state;
+	struct extra_stats *extra;
+
+	state = bpf_map_lookup_elem(&thread_state, &pid);
+	if (!state || state->state != THREAD_OFFCPU)
+		return 0;
+
+	now = bpf_ktime_get_ns();
+	extra = this_cpu_extra();
+	if (!extra)
+		return 0;
+
+	if (state->off_cpu_since_ns && now > state->off_cpu_since_ns)
+		extra->off_cpu_ns += now - state->off_cpu_since_ns;
+	state->state = THREAD_RUNNABLE;
+	state->runnable_since_ns = now;
+	state->off_cpu_since_ns = 0;
+
+	return 0;
+}
+
+SEC("tracepoint/sched/sched_process_fork")
+int on_sched_process_fork(struct trace_event_raw_sched_process_fork *ctx)
+{
+	__u32 parent = ctx->parent_pid;
+	__u32 child = ctx->child_pid;
+	struct thread_state *parent_state;
+	struct thread_state init = {};
+	struct extra_stats *extra;
+
+	parent_state = bpf_map_lookup_elem(&thread_state, &parent);
+	if (!parent_state)
+		return 0;
+
+	extra = this_cpu_extra();
+	if (!extra)
+		return 0;
+
+	init.state = THREAD_RUNNABLE;
+	init.runnable_since_ns = bpf_ktime_get_ns();
+	if (!bpf_map_update_elem(&thread_state, &child, &init, BPF_NOEXIST))
+		extra->thread_starts++;
+
+	return 0;
+}
+
+SEC("tracepoint/exceptions/page_fault_user")
+int on_page_fault(void *ctx)
+{
+	struct extra_stats *extra;
+
+	(void)ctx;
+	if (!is_target(bpf_get_current_pid_tgid()))
+		return 0;
+
+	extra = this_cpu_extra();
+	if (extra)
+		extra->page_faults++;
+
 	return 0;
 }

@@ -295,6 +295,61 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 	return 0;
 }
 
+static void extra_add(struct extra_stats *dst, const struct extra_stats *src)
+{
+	dst->cpu_time_ns += src->cpu_time_ns;
+	dst->context_switches += src->context_switches;
+	dst->cpu_migrations += src->cpu_migrations;
+	dst->thread_starts += src->thread_starts;
+	dst->thread_exits += src->thread_exits;
+	dst->runnable_delay_ns += src->runnable_delay_ns;
+	dst->off_cpu_ns += src->off_cpu_ns;
+	dst->page_faults += src->page_faults;
+	dst->read_bytes += src->read_bytes;
+	dst->write_bytes += src->write_bytes;
+	dst->io_operations += src->io_operations;
+	dst->io_errors += src->io_errors;
+	dst->other_syscalls += src->other_syscalls;
+}
+
+static void extra_sub(struct extra_stats *dst, const struct extra_stats *src)
+{
+	dst->cpu_time_ns = sub_u64(dst->cpu_time_ns, src->cpu_time_ns);
+	dst->context_switches =
+		sub_u64(dst->context_switches, src->context_switches);
+	dst->cpu_migrations = sub_u64(dst->cpu_migrations, src->cpu_migrations);
+	dst->thread_starts = sub_u64(dst->thread_starts, src->thread_starts);
+	dst->thread_exits = sub_u64(dst->thread_exits, src->thread_exits);
+	dst->runnable_delay_ns =
+		sub_u64(dst->runnable_delay_ns, src->runnable_delay_ns);
+	dst->off_cpu_ns = sub_u64(dst->off_cpu_ns, src->off_cpu_ns);
+	dst->page_faults = sub_u64(dst->page_faults, src->page_faults);
+	dst->read_bytes = sub_u64(dst->read_bytes, src->read_bytes);
+	dst->write_bytes = sub_u64(dst->write_bytes, src->write_bytes);
+	dst->io_operations = sub_u64(dst->io_operations, src->io_operations);
+	dst->io_errors = sub_u64(dst->io_errors, src->io_errors);
+	dst->other_syscalls = sub_u64(dst->other_syscalls, src->other_syscalls);
+}
+
+static int read_extra(const struct bpf_map *map, int ncpus,
+		      struct extra_stats *percpu, struct extra_stats *total)
+{
+	__u32 zero = 0;
+	int cpu;
+	int err;
+
+	memset(percpu, 0, ncpus * sizeof(*percpu));
+	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), percpu,
+				   ncpus * sizeof(*percpu), 0);
+	if (err)
+		return err;
+
+	memset(total, 0, sizeof(*total));
+	for (cpu = 0; cpu < ncpus; cpu++)
+		extra_add(total, &percpu[cpu]);
+	return 0;
+}
+
 static int read_percpu_u64(const struct bpf_map *map, __u32 key, int ncpus,
 			   __u64 *percpu, __u64 *sum, __u64 *max)
 {
@@ -320,7 +375,10 @@ static int read_percpu_u64(const struct bpf_map *map, __u32 key, int ncpus,
 
 static void print_sample(pid_t pid, const struct syscall_stats *s,
 			 const __u64 *counts, const __u64 *times,
-			 const __u64 *maxs, int per_syscall_ok)
+			 const __u64 *maxs, int per_syscall_ok,
+			 const struct extra_stats *extra,
+			 const struct extra_stats *extra_delta,
+			 double wall_delta_ns, int extra_ok)
 {
 	static int warned;
 	struct top_entry top[MAX_TOP_SYSCALLS];
@@ -353,6 +411,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 	if (per_syscall_ok) {
 		for (id = 0; id < MAX_SYSCALLS; id++)
 			attributed += counts[id];
+		if (extra_delta)
+			attributed += extra_delta->other_syscalls;
 
 		if (attributed != calls) {
 			if (!warned) {
@@ -376,6 +436,11 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 			name = syscall_name(id, fallback, sizeof(fallback));
 			printf("%s\"%s\":%llu", first ? "" : ",", name,
 			       (unsigned long long)counts[id]);
+			first = 0;
+		}
+		if (extra_delta && extra_delta->other_syscalls) {
+			printf("%s\"other\":%llu", first ? "" : ",",
+			       (unsigned long long)extra_delta->other_syscalls);
 			first = 0;
 		}
 		printf("}");
@@ -406,25 +471,94 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 		printf("]");
 	}
 
+	if (extra_ok) {
+		double cpu_percent = 0.0;
+
+		if (wall_delta_ns > 0.0)
+			cpu_percent = 100.0 * (double)extra_delta->cpu_time_ns /
+				      wall_delta_ns;
+
+		printf(",\"cpu_time_ms\":%.3f",
+		       (double)extra->cpu_time_ns / 1000000.0);
+		printf(",\"cpu_percent\":%.2f", cpu_percent);
+		printf(",\"context_switches\":%llu",
+		       (unsigned long long)extra_delta->context_switches);
+		printf(",\"cpu_migrations\":%llu",
+		       (unsigned long long)extra_delta->cpu_migrations);
+		printf(",\"thread_starts\":%llu",
+		       (unsigned long long)extra_delta->thread_starts);
+		printf(",\"thread_exits\":%llu",
+		       (unsigned long long)extra_delta->thread_exits);
+		printf(",\"runnable_delay_ms\":%.3f",
+		       (double)extra_delta->runnable_delay_ns / 1000000.0);
+		printf(",\"off_cpu_ms\":%.3f",
+		       (double)extra_delta->off_cpu_ns / 1000000.0);
+		printf(",\"page_faults\":%llu",
+		       (unsigned long long)extra_delta->page_faults);
+		printf(",\"read_bytes\":%llu",
+		       (unsigned long long)extra_delta->read_bytes);
+		printf(",\"write_bytes\":%llu",
+		       (unsigned long long)extra_delta->write_bytes);
+		printf(",\"io_operations\":%llu",
+		       (unsigned long long)extra_delta->io_operations);
+		printf(",\"io_errors\":%llu",
+		       (unsigned long long)extra_delta->io_errors);
+	}
+
 	printf("}\n");
 	fflush(stdout);
+}
+
+static void disable_optional_autoattach(struct observer_bpf *skel)
+{
+	bpf_program__set_autoattach(skel->progs.on_sched_switch, false);
+	bpf_program__set_autoattach(skel->progs.on_sched_migrate_task, false);
+	bpf_program__set_autoattach(skel->progs.on_sched_wakeup, false);
+	bpf_program__set_autoattach(skel->progs.on_sched_process_fork, false);
+	bpf_program__set_autoattach(skel->progs.on_page_fault, false);
+}
+
+static void attach_optional(struct bpf_program *prog, const char *category,
+			    const char *name, const char *label,
+			    struct bpf_link **links, int *nlinks)
+{
+	struct bpf_link *link;
+
+	link = bpf_program__attach_tracepoint(prog, category, name);
+	if (!link) {
+		fprintf(stderr,
+			"warning: optional tracepoint %s unavailable: %s\n",
+			label, strerror(errno));
+		return;
+	}
+	links[(*nlinks)++] = link;
 }
 
 int main(int argc, char **argv)
 {
 	struct syscall_stats prev = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
+	struct extra_stats prev_extra = {0}, cur_extra, delta_extra;
+	struct extra_stats *percpu_extra = NULL;
 	__u64 *prev_counts = NULL, *cur_counts = NULL, *delta_counts = NULL;
 	__u64 *prev_time = NULL, *cur_time = NULL, *delta_time = NULL;
 	__u64 *cur_max = NULL;
 	__u64 *percpu_u64 = NULL;
+	struct bpf_link *optional_links[8] = {0};
+	struct timespec wall_prev, wall_now;
+	struct thread_state main_state = {0};
 	struct observer_bpf *skel = NULL;
+	__u64 wall_delta_ns = 0;
+	__u32 main_tid;
+	int extra_warned = 0;
 	int map_warned = 0;
+	int nlinks = 0;
 	int ret = 1;
 	int ncpus;
 	pid_t pid;
 	int err;
 	int id;
+	int i;
 
 	if (argc != 2 || parse_pid(argv[1], &pid)) {
 		fprintf(stderr, "Usage: %s PID\n", argv[0]);
@@ -439,6 +573,7 @@ int main(int argc, char **argv)
 	}
 
 	percpu = calloc(ncpus, sizeof(*percpu));
+	percpu_extra = calloc(ncpus, sizeof(*percpu_extra));
 	prev_counts = calloc(MAX_SYSCALLS, sizeof(*prev_counts));
 	cur_counts = calloc(MAX_SYSCALLS, sizeof(*cur_counts));
 	delta_counts = calloc(MAX_SYSCALLS, sizeof(*delta_counts));
@@ -447,8 +582,9 @@ int main(int argc, char **argv)
 	delta_time = calloc(MAX_SYSCALLS, sizeof(*delta_time));
 	cur_max = calloc(MAX_SYSCALLS, sizeof(*cur_max));
 	percpu_u64 = calloc(ncpus, sizeof(*percpu_u64));
-	if (!percpu || !prev_counts || !cur_counts || !delta_counts ||
-	    !prev_time || !cur_time || !delta_time || !cur_max || !percpu_u64) {
+	if (!percpu || !percpu_extra || !prev_counts || !cur_counts ||
+	    !delta_counts || !prev_time || !cur_time || !delta_time ||
+	    !cur_max || !percpu_u64) {
 		perror("calloc");
 		goto out;
 	}
@@ -459,22 +595,52 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	skel->rodata->target_tgid = pid;
+	disable_optional_autoattach(skel);
 
 	err = observer_bpf__load(skel);
-	if (!err)
-		err = observer_bpf__attach(skel);
 	if (err) {
-		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
+		fprintf(stderr, "Failed to load BPF programs: %s\n",
 			strerror(-err));
 		goto out;
 	}
 
+	main_tid = pid;
+	err = bpf_map__update_elem(skel->maps.thread_state, &main_tid,
+				   sizeof(main_tid), &main_state,
+				   sizeof(main_state), BPF_ANY);
+	if (err)
+		fprintf(stderr, "warning: failed to seed thread state: %s\n",
+			strerror(-err));
+
+	err = observer_bpf__attach(skel);
+	if (err) {
+		fprintf(stderr, "Failed to attach BPF programs: %s\n",
+			strerror(-err));
+		goto out;
+	}
+
+	attach_optional(skel->progs.on_sched_switch, "sched", "sched_switch",
+			"sched_switch", optional_links, &nlinks);
+	attach_optional(skel->progs.on_sched_migrate_task, "sched",
+			"sched_migrate_task", "sched_migrate_task",
+			optional_links, &nlinks);
+	attach_optional(skel->progs.on_sched_wakeup, "sched", "sched_wakeup",
+			"sched_wakeup", optional_links, &nlinks);
+	attach_optional(skel->progs.on_sched_process_fork, "sched",
+			"sched_process_fork", "sched_process_fork",
+			optional_links, &nlinks);
+	attach_optional(skel->progs.on_page_fault, "exceptions",
+			"page_fault_user", "page_fault_user", optional_links,
+			&nlinks);
+
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	clock_gettime(CLOCK_MONOTONIC, &wall_prev);
 
 	while (!stopping) {
 		int per_syscall_ok = 1;
+		int extra_ok;
 
 		sleep(SAMPLE_INTERVAL_SEC);
 		if (stopping)
@@ -534,17 +700,52 @@ int main(int argc, char **argv)
 		stats_sub(&delta, &prev);
 		prev = cur;
 
-		if (per_syscall_ok)
-			print_sample(pid, &delta, delta_counts, delta_time,
-				     cur_max, 1);
-		else
-			print_sample(pid, &delta, NULL, NULL, NULL, 0);
+		err = read_extra(skel->maps.extra_stats, ncpus, percpu_extra,
+				 &cur_extra);
+		if (err) {
+			extra_ok = 0;
+			if (!extra_warned) {
+				fprintf(stderr,
+					"Failed to read extra stats: %s\n",
+					strerror(-err));
+				extra_warned = 1;
+			}
+		} else {
+			extra_ok = 1;
+			delta_extra = cur_extra;
+			extra_sub(&delta_extra, &prev_extra);
+			prev_extra = cur_extra;
+		}
+
+		clock_gettime(CLOCK_MONOTONIC, &wall_now);
+		{
+			long long delta_ns;
+
+			delta_ns = (long long)(wall_now.tv_sec -
+					       wall_prev.tv_sec) *
+					   1000000000LL +
+				   (wall_now.tv_nsec - wall_prev.tv_nsec);
+			if (delta_ns < 0)
+				delta_ns = 0;
+			wall_delta_ns = delta_ns;
+			wall_prev = wall_now;
+		}
+
+		print_sample(pid, &delta, per_syscall_ok ? delta_counts : NULL,
+			     per_syscall_ok ? delta_time : NULL,
+			     per_syscall_ok ? cur_max : NULL, per_syscall_ok,
+			     extra_ok ? &cur_extra : NULL,
+			     extra_ok ? &delta_extra : NULL,
+			     extra_ok ? (double)wall_delta_ns : 0.0, extra_ok);
 	}
 	ret = 0;
 
 out:
+	for (i = 0; i < nlinks; i++)
+		bpf_link__destroy(optional_links[i]);
 	observer_bpf__destroy(skel);
 	free(percpu);
+	free(percpu_extra);
 	free(prev_counts);
 	free(cur_counts);
 	free(delta_counts);
