@@ -339,6 +339,23 @@ sudo -v
 The generated `artifacts/committed-results/` and `artifacts/runs/` directories
 are intentionally untracked; `artifacts/README.md` explains the layout.
 
+## Team roles and contributions
+
+Both team members contributed equally. The work was split into two complementary tracks: research/documentation/visualization, and eBPF observer implementation.
+
+### Vladislav Tamazlîcari — research, documentation, visualization
+- **Research:** studied how eBPF can observe process behavior from the kernel perspective (syscalls, scheduling, memory) and identified reference snippets used as implementation starting points.
+- **Documentation:** wrote the project documentation (`README.md`, `REPORT.md`), covering architecture, build/run steps, and interpretation of results.
+- **Visualization:** implemented the graphical interface for exploring collected results (`gui/observer_gui.py`, with plotting support in `scripts/plot_results.py` / `plots/`).
+
+### Egor Chimacovschi — observer implementation
+- **Kernel-side tracing (`observer/observer.bpf.c`):** mapped syscall durations to histogram buckets (TODO 1), recorded per-thread entry timestamps (TODO 2), computed durations and updated histogram/error counters on exit (TODO 3), and cleaned up per-thread state on thread exit (TODO 4).
+- **User-side aggregation (`observer/main.c`):** summed per-CPU maps and computed deltas between consecutive samples (TODOs 5–6), emitting the required JSON output.
+- **Integration:** connected kernel probes to user-space reporting and validated end-to-end observer runs.
+
+### Shared responsibility
+Both parts depend on each other: the observer produces the measurements, while the documentation and visualization make them analyzable and presentable. Both members share responsibility for the final submission.
+
 ## Submission package
 
 Team 9 archive name: **`9_Egor_Vladislav.zip`**. The archive contains the code
