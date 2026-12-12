@@ -20,7 +20,7 @@ scenarios.
 
 The committed 18 result files contain **153 samples, 104 active intervals**,
 with `start_failures = 0` and 6 `unmatched_exits`. The required checks pass:
-`./verify.sh` reports **76 PASS, 1 explained WARN, 0 FAIL**, and
+`./verify.sh` reports **93 PASS, 1 explained WARN, 0 FAIL**, and
 `./verify.sh --live` completed successfully on this host.
 
 The main result is structural rather than machine-specific. For the same
@@ -326,11 +326,13 @@ bazel build //...
 Current result:
 
 * `bazel build //...` succeeds.
-* `./verify.sh` reports **76 PASS, 1 WARN, 0 FAIL**.
+* `./verify.sh` reports **93 PASS, 1 WARN, 0 FAIL**.
 * The warning is the expected all-zero `cpu-intensive` `shm`/`unix` files, which
   are explained in Notes.
 * `clang-format` and shell syntax checks pass. `shellcheck` is not installed on
   this host, so that optional check is skipped.
+* The dashboard compiles, and the artifact-preserving `submission.sh` runner is
+  executable and passes its syntax and redirection checks.
 
 The privileged smoke test also passes when run as a normal user after
 `sudo -v`:
@@ -524,6 +526,8 @@ from limitations and unimplemented bonus items.
   steady-state measurement was temporary and restored.
 * All 18 required result files are committed and pass schema validation.
 * `REPORT.md` answers all three analysis questions and documents the bonus
-  features, output examples and limitations.
-* The required suite passes: **76 PASS, 1 explained WARN, 0 FAIL**.
+  features, the GUI, LLM use, output examples and limitations.
+* The dashboard reads the committed JSON without modifying `results/`, and
+  `submission.sh` keeps demonstration output in `artifacts/`.
+* The required suite passes: **93 PASS, 1 explained WARN, 0 FAIL**.
 * The live smoke test passes: `./verify.sh --live`.
