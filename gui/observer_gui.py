@@ -12,6 +12,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from matplotlib import rcParams
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
@@ -24,13 +25,39 @@ ROLES = ("consumer", "producer")
 IPC_ROLES = tuple((ipc, role) for ipc in IPCS for role in ROLES)
 SCENARIOS = tuple((w, i, r) for w in WORKLOADS for i in IPCS for r in ROLES)
 BUCKETS = ("<10us", "<100us", "<1ms", "<10ms", ">=10ms")
-COLORS = ("#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed",
-          "#0891b2", "#be123c", "#4d7c0f")
-BG = "#f8fafc"
-CARD = "#ffffff"
-TEXT = "#0f172a"
-MUTED = "#64748b"
-GRID = "#e2e8f0"
+COLORS = ("#60a5fa", "#4ade80", "#fbbf24", "#f87171", "#c084fc",
+          "#22d3ee", "#fb7185", "#a3e635")
+BG = "#0b1120"
+CARD = "#111827"
+TEXT = "#e5e7eb"
+MUTED = "#94a3b8"
+GRID = "#334155"
+BORDER = "#475569"
+FIELD = "#1e293b"
+ACCENT = "#2563eb"
+ACCENT_ACTIVE = "#1d4ed8"
+LOG_BG = "#020617"
+LOG_FG = "#a7f3d0"
+EXISTS_BG = "#14532d"
+EXISTS_ACTIVE = "#166534"
+MISSING_BG = "#1e293b"
+MISSING_ACTIVE = "#334155"
+
+rcParams.update({
+    "figure.facecolor": CARD,
+    "savefig.facecolor": CARD,
+    "axes.facecolor": CARD,
+    "axes.edgecolor": BORDER,
+    "axes.labelcolor": MUTED,
+    "axes.titlecolor": TEXT,
+    "text.color": TEXT,
+    "xtick.color": MUTED,
+    "ytick.color": MUTED,
+    "grid.color": GRID,
+    "legend.facecolor": CARD,
+    "legend.edgecolor": BORDER,
+    "legend.labelcolor": TEXT,
+})
 
 
 def as_int(value):
@@ -146,11 +173,13 @@ def style_axis(axis, title):
     axis.set_facecolor(CARD)
     axis.set_title(title, loc="left", fontsize=10, fontweight="bold", color=TEXT)
     axis.grid(True, color=GRID, linewidth=0.8)
-    axis.tick_params(labelsize=8, colors="#334155")
+    axis.tick_params(labelsize=8, colors=MUTED)
+    axis.xaxis.label.set_color(MUTED)
+    axis.yaxis.label.set_color(MUTED)
     for spine in ("top", "right"):
         axis.spines[spine].set_visible(False)
     for spine in ("left", "bottom"):
-        axis.spines[spine].set_color("#cbd5e1")
+        axis.spines[spine].set_color(BORDER)
 
 
 def no_data(axis, message):
@@ -188,7 +217,8 @@ def plot_histogram(axis, result):
     axis.set_ylim(0, max(5.0, max(percentages) * 1.18))
     for bar, value in zip(bars, percentages):
         axis.text(bar.get_x() + bar.get_width() / 2, value,
-                  f"{value:.1f}%", ha="center", va="bottom", fontsize=8)
+                  f"{value:.1f}%", ha="center", va="bottom", fontsize=8,
+                  color=TEXT)
 
 
 def plot_syscalls(axis, result):
@@ -228,7 +258,9 @@ def draw_series(axis, result, keys, labels, title, ylabel):
                       "Rulează observer-ul actualizat cu sudo.")
         return
     axis.set_ylabel(ylabel, fontsize=8)
-    axis.legend(fontsize=7, frameon=False, loc="upper right")
+    legend = axis.legend(fontsize=7, frameon=False, loc="upper right")
+    for text in legend.get_texts():
+        text.set_color(TEXT)
 
 
 def plot_slow_events(axis, result):
@@ -260,11 +292,13 @@ def plot_slow_events(axis, result):
 
 class PlotTab(ttk.Frame):
     def __init__(self, master, rows, cols, figsize=(9.2, 6.2)):
-        super().__init__(master)
+        super().__init__(master, style="Card.TFrame")
         self.figure = Figure(figsize=figsize, dpi=100, constrained_layout=True,
                              facecolor=CARD)
         self.canvas = FigureCanvasTkAgg(self.figure, master=self)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        widget = self.canvas.get_tk_widget()
+        widget.configure(bg=CARD, highlightthickness=0)
+        widget.pack(fill=tk.BOTH, expand=True)
         grid = self.figure.subplots(rows, cols, squeeze=False)
         self.axes = [axis for row in grid for axis in row]
 
@@ -296,21 +330,60 @@ class ObserverGui:
         style = ttk.Style()
         if "clam" in style.theme_names():
             style.theme_use("clam")
+        self.root.option_add("*TCombobox*Listbox.background", FIELD)
+        self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
         style.configure(".", background=BG, foreground=TEXT,
-                        font=("TkDefaultFont", 9))
+                        fieldbackground=FIELD, selectbackground=ACCENT,
+                        selectforeground="#ffffff", font=("TkDefaultFont", 9))
         style.configure("TFrame", background=BG)
+        style.configure("Card.TFrame", background=CARD)
+        style.configure("TPanedwindow", background=BG)
         style.configure("TLabel", background=BG, foreground=TEXT)
-        style.configure("Title.TLabel", font=("TkDefaultFont", 18, "bold"))
-        style.configure("Sub.TLabel", foreground=MUTED)
-        style.configure("TLabelframe", background=BG, bordercolor="#cbd5e1")
+        style.configure("Title.TLabel", background=BG, foreground=TEXT,
+                        font=("TkDefaultFont", 18, "bold"))
+        style.configure("Sub.TLabel", background=BG, foreground=MUTED)
+        style.configure("TLabelframe", background=BG, bordercolor=BORDER,
+                        lightcolor=BG, darkcolor=BG)
         style.configure("TLabelframe.Label", background=BG, foreground=TEXT,
                         font=("TkDefaultFont", 10, "bold"))
-        style.configure("TButton", padding=(8, 5))
+        style.configure("TButton", padding=(8, 5), background=FIELD,
+                        foreground=TEXT, bordercolor=BORDER,
+                        lightcolor=FIELD, darkcolor=FIELD, focuscolor=BG)
+        style.map("TButton",
+                  background=[("active", "#334155"), ("pressed", "#0f172a"),
+                              ("disabled", "#172033")],
+                  foreground=[("disabled", MUTED)])
         style.configure("Accent.TButton", foreground="#ffffff",
-                        background="#2563eb")
-        style.map("Accent.TButton", background=[("active", "#1d4ed8")])
+                        background=ACCENT, bordercolor=ACCENT_ACTIVE,
+                        lightcolor=ACCENT, darkcolor=ACCENT_ACTIVE)
+        style.map("Accent.TButton",
+                  background=[("active", ACCENT_ACTIVE),
+                              ("pressed", "#1e40af"),
+                              ("disabled", "#1e293b")],
+                  foreground=[("disabled", MUTED)])
         style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(12, 6))
+        style.configure("TNotebook.Tab", padding=(12, 6), background="#0f172a",
+                        foreground=MUTED, bordercolor=BORDER,
+                        lightcolor=BG, darkcolor=BG)
+        style.map("TNotebook.Tab",
+                  background=[("selected", CARD), ("active", "#1e293b")],
+                  foreground=[("selected", TEXT), ("active", TEXT)])
+        style.configure("TCombobox", fieldbackground=FIELD, background=FIELD,
+                        foreground=TEXT, arrowcolor=TEXT, bordercolor=BORDER,
+                        lightcolor=FIELD, darkcolor=FIELD)
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", FIELD),
+                                   ("disabled", "#172033")],
+                  foreground=[("readonly", TEXT), ("disabled", MUTED)],
+                  background=[("active", "#334155")],
+                  selectbackground=[("readonly", ACCENT)],
+                  selectforeground=[("readonly", "#ffffff")])
+        style.configure("TScrollbar", background=FIELD, troughcolor=BG,
+                        bordercolor=BG, arrowcolor=TEXT,
+                        lightcolor=FIELD, darkcolor=FIELD)
+        style.map("TScrollbar", background=[("active", "#334155")])
 
     def _build_ui(self):
         header = ttk.Frame(self.root, padding=(18, 14, 18, 8))
@@ -382,8 +455,11 @@ class ObserverGui:
         log_box = ttk.LabelFrame(parent, text="Log execuție", padding=8)
         log_box.pack(fill=tk.BOTH, expand=True)
         self.log_text = tk.Text(log_box, height=10, wrap="word", state="disabled",
-                                bg="#0f172a", fg="#d1fae5",
-                                insertbackground="#d1fae5",
+                                bg=LOG_BG, fg=LOG_FG,
+                                insertbackground=LOG_FG,
+                                selectbackground=ACCENT,
+                                selectforeground="#ffffff",
+                                highlightthickness=0,
                                 font=("TkFixedFont", 8), relief="flat")
         scroll = ttk.Scrollbar(log_box, orient="vertical",
                                command=self.log_text.yview)
@@ -412,8 +488,9 @@ class ObserverGui:
             for column, (ipc, role) in enumerate(IPC_ROLES, start=1):
                 button = tk.Button(
                     grid, text=f"{ipc} {role}", width=14, height=1,
-                    font=("TkDefaultFont", 8), relief="raised", bd=1,
-                    cursor="hand2",
+                    font=("TkDefaultFont", 8), relief="flat", bd=0,
+                    fg=TEXT, activeforeground="#ffffff",
+                    highlightthickness=0, cursor="hand2",
                     command=lambda w=workload, i=ipc, r=role:
                     self._select_scenario(w, i, r))
                 button.grid(row=row, column=column, sticky="ew", padx=2, pady=3)
@@ -426,7 +503,10 @@ class ObserverGui:
         self.io_tab = PlotTab(self.notebook, 2, 2)
         self.summary = ttk.Frame(self.notebook)
         self.summary_text = tk.Text(self.summary, wrap="word", state="disabled",
-                                    bg=CARD, fg=TEXT, relief="flat",
+                                    bg=CARD, fg=TEXT, insertbackground=TEXT,
+                                    selectbackground=ACCENT,
+                                    selectforeground="#ffffff",
+                                    highlightthickness=0, relief="flat",
                                     padx=14, pady=12,
                                     font=("TkDefaultFont", 9))
         summary_scroll = ttk.Scrollbar(self.summary, orient="vertical",
@@ -491,11 +571,16 @@ class ObserverGui:
         for key, button in self.buttons.items():
             exists = result_path(*key).exists()
             selected = key == self.selected
-            background = "#bfdbfe" if selected else (
-                "#dcfce7" if exists else "#f1f5f9")
-            active = "#93c5fd" if selected else "#bbf7d0"
+            if selected:
+                background, active, foreground = ACCENT, ACCENT_ACTIVE, "#ffffff"
+            elif exists:
+                background, active, foreground = EXISTS_BG, EXISTS_ACTIVE, TEXT
+            else:
+                background, active, foreground = (MISSING_BG, MISSING_ACTIVE,
+                                                  MUTED)
             button.configure(bg=background, activebackground=active,
-                             relief=tk.SUNKEN if selected else tk.RAISED)
+                             fg=foreground, activeforeground="#ffffff",
+                             relief=tk.SUNKEN if selected else tk.FLAT)
 
     def _render_all(self):
         result = self.current_result

@@ -1,6 +1,6 @@
 # Observer GUI
 
-Tkinter + matplotlib dashboard for the committed observer results.
+Dark-themed Tkinter + matplotlib dashboard for the committed observer results.
 
 ```console
 python3 gui/observer_gui.py
