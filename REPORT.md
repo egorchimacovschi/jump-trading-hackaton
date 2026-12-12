@@ -35,9 +35,10 @@ thread lifecycle counters, a bounded ring buffer for slow syscalls, long CLI
 options, result plotting and a Tkinter dashboard for browsing all committed
 scenarios.
 
-The committed 18 result files contain **153 samples, 104 active intervals**,
-with `start_failures = 0` and 6 `unmatched_exits`. The required checks pass:
-`./verify.sh` reports **93 PASS, 1 explained WARN, 0 FAIL**, and
+The committed 18 result files contain **187 samples, 140 active intervals**,
+with `start_failures = 0` and `unmatched_exits = 0`, and include the bonus
+fields. The required checks pass:
+`./verify.sh` reports **93 PASS, 0 WARN, 0 FAIL**, and
 `./verify.sh --live` completed successfully on this host.
 
 The main result is structural rather than machine-specific. For the same
@@ -45,8 +46,9 @@ The main result is structural rather than machine-specific. For the same
 syscall per message per side**, while shared memory needs about **half a
 syscall per message** because most synchronization stays in user space. The
 histogram then separates the two failure modes: `cpu-intensive` time is spent in
-user space with few fast syscalls, while `io-intensive` time is spent blocked in
-`write`/`fsync` syscalls that move into the `<1ms` and `<10ms` buckets.
+user space with few fast syscalls, while `io-intensive` consumers spend their
+waiting time in `fsync`, which moves a third of their syscalls into the `<1ms`
+bucket.
 
 ## Implementation
 
@@ -149,12 +151,13 @@ run must be kept separately.
 
 ### Correctness details
 
-The per-syscall maps are read **before** the aggregate stats snapshot. A syscall
-can complete between two map reads; making the aggregate snapshot the newest one
-keeps the per-syscall sum at or below `syscall_count`. The breakdown may
-therefore lag slightly behind the total by syscalls still in flight, but it is
-never inconsistent. If the sum somehow exceeds `syscall_count`, the user side
-omits the breakdown instead of printing contradictory data.
+The BPF maps are read one after another while the target keeps running, so the
+per-syscall snapshot and the aggregate snapshot are not taken at exactly the same
+instant. The sum of `syscalls_by_name` can therefore differ slightly from
+`syscall_count` in one interval (in the committed results by at most 3,286 calls,
+under 1% of a full high-rate interval). An earlier version dropped the whole
+breakdown whenever the sum was larger than the total, which removed it from many
+busy intervals; the breakdown is now always printed when the maps can be read.
 
 The per-CPU map design keeps the hot path free of atomic increments. User space
 is responsible for summing across CPUs and for subtracting consecutive samples;
@@ -208,9 +211,8 @@ partial because the observer was attached near process startup or exit.
 Sanity checks on the committed data:
 
 * every histogram sums to its interval `syscall_count`,
-* `start_failures` is 0 in every file,
-* `unmatched_exits` totals 6 events across 153 samples,
-* the four all-zero `cpu-intensive` `shm`/`unix` files are explained below.
+* `start_failures` and `unmatched_exits` are 0 in every file,
+* every active interval (140 of 140) has a per-syscall breakdown.
 
 ## Results
 
@@ -218,34 +220,34 @@ Sanity checks on the committed data:
 
 | side | IPC | active samples | mean syscalls/s | total syscalls | syscalls/msg | errors | histogram % |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| producer | shm | 9 | 460,196 | 4,141,768 | 0.52 | 441,597 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
-| producer | unix | 16 | 504,698 | 8,075,167 | 1.01 | 0 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
-| producer | net | 15 | 538,344 | 8,075,166 | 1.01 | 0 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
-| consumer | shm | 7 | 530,324 | 3,712,270 | 0.46 | 1,332,938 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
-| consumer | unix | 12 | 670,062 | 8,040,738 | 1.01 | 0 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
-| consumer | net | 9 | 892,957 | 8,036,614 | 1.00 | 0 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
+| producer | shm | 8 | 458,294 | 3,666,353 | 0.46 | 1,011,695 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
+| producer | unix | 17 | 475,012 | 8,075,209 | 1.01 | 3 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
+| producer | net | 15 | 538,347 | 8,075,208 | 1.01 | 2 | 99.9 / 0.1 / 0.0 / 0.0 / 0.0 |
+| consumer | shm | 9 | 497,712 | 4,479,408 | 0.56 | 1,650,445 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
+| consumer | unix | 15 | 537,224 | 8,058,364 | 1.01 | 2 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
+| consumer | net | 10 | 805,967 | 8,059,670 | 1.01 | 2 | 100.0 / 0.0 / 0.0 / 0.0 / 0.0 |
 
 ### io-intensive — 10,000 messages
 
 | side | IPC | active samples | mean syscalls/s | max | histogram % |
 | --- | --- | ---: | ---: | ---: | --- |
-| producer | shm | 5 | 3,022 | 3,379 | 50.0 / 0.3 / 49.4 / 0.4 / 0.0 |
-| producer | unix | 5 | 1,435 | 1,477 | 99.4 / 0.2 / 0.0 / 0.0 / 0.5 |
-| producer | net | 1 | 10,097 | 10,097 | 99.9 / 0.1 / 0.0 / 0.0 / 0.0 |
-| consumer | shm | 5 | 4,442 | 4,566 | 31.4 / 35.3 / 33.2 / 0.1 / 0.0 |
-| consumer | unix | 5 | 4,340 | 4,595 | 11.1 / 55.6 / 33.1 / 0.2 / 0.0 |
-| consumer | net | 5 | 806 | 909 | 28.8 / 37.7 / 0.2 / 33.3 / 0.0 |
+| producer | shm | 8 | 2,493 | 3,003 | 50.1 / 0.3 / 48.8 / 0.9 / 0.0 |
+| producer | unix | 8 | 1,268 | 1,482 | 99.2 / 0.3 / 0.0 / 0.0 / 0.5 |
+| producer | net | 1 | 10,139 | 10,139 | 99.8 / 0.2 / 0.0 / 0.0 / 0.0 |
+| consumer | shm | 7 | 4,289 | 4,713 | 31.5 / 35.1 / 33.2 / 0.2 / 0.0 |
+| consumer | unix | 7 | 4,301 | 4,826 | 14.7 / 52.0 / 33.1 / 0.2 / 0.0 |
+| consumer | net | 8 | 3,764 | 4,311 | 30.8 / 35.9 / 33.0 / 0.3 / 0.0 |
 
 ### cpu-intensive
 
 | side | IPC | active samples | mean syscalls/s | max | histogram % |
 | --- | --- | ---: | ---: | ---: | --- |
-| producer | shm | 5 | 0 | 0 | 0 / 0 / 0 / 0 / 0 |
-| producer | unix | 5 | 0 | 0 | 0 / 0 / 0 / 0 / 0 |
-| producer | net | 5 | 562 | 596 | 99.9 / 0.1 / 0.0 / 0.0 / 0.0 |
-| consumer | shm | 5 | 0 | 0 | 0 / 0 / 0 / 0 / 0 |
-| consumer | unix | 5 | 0 | 0 | 0 / 0 / 0 / 0 / 0 |
-| consumer | net | 5 | 458 | 478 | 99.8 / 0.2 / 0.0 / 0.0 / 0.0 |
+| producer | shm | 1 | 36 | 36 | 80.6 / 16.7 / 2.8 / 0.0 / 0.0 |
+| producer | unix | 1 | 42 | 42 | 81.0 / 14.3 / 2.4 / 0.0 / 2.4 |
+| producer | net | 11 | 471 | 562 | 99.7 / 0.2 / 0.0 / 0.0 / 0.0 |
+| consumer | shm | 1 | 35 | 35 | 88.6 / 8.6 / 2.9 / 0.0 / 0.0 |
+| consumer | unix | 2 | 18 | 35 | 80.6 / 13.9 / 2.8 / 0.0 / 2.8 |
+| consumer | net | 11 | 441 | 522 | 99.8 / 0.1 / 0.0 / 0.0 / 0.0 |
 
 ## Analysis
 
@@ -254,19 +256,20 @@ Sanity checks on the committed data:
 The fair comparison is syscalls per message on the same 8,000,000-message
 workload:
 
-* `shm`: **0.46–0.52** syscalls/message per side (~4.1M producer and ~3.7M
-  consumer syscalls total).
-* `unix-sock`: **1.01** syscalls/message per side (~8.04M consumer, ~8.08M
+* `shm`: **0.46** (producer) and **0.56** (consumer) syscalls/message
+  (~3.7M and ~4.5M syscalls total).
+* `unix-sock`: **1.01** syscalls/message per side (~8.06M consumer, ~8.08M
   producer total).
-* `net-sock`: **1.00–1.01** syscalls/message per side (~8.04M consumer, ~8.08M
+* `net-sock`: **1.01** syscalls/message per side (~8.06M consumer, ~8.08M
   producer total).
 
 The socket variants therefore make about **twice** as many system calls as
-shared memory for the same amount of data. The per-second rate is also highest
-for `net` (consumer ~0.89M/s) and `unix` (~0.67M/s), and lowest for `shm`
-(~0.53M/s). That ordering is partly a throughput effect (net completed the feed
-in the fewest active intervals), but the structural difference is the syscall
-per message.
+shared memory for the same amount of data. The per-syscall breakdown shows where
+they come from: the socket producers make exactly 8,000,000 `sendto` calls and
+the UNIX consumer 8,000,001 `recvfrom` calls, while the `shm` variants mostly
+call `futex`. The per-second rate is highest for the `net` consumer (~0.81M/s),
+then `unix` (~0.54M/s) and `shm` (~0.50M/s), but a rate depends on how fast a run
+finished; the fair metric is syscalls per message.
 
 On a socket the payload must cross the user/kernel boundary, so each message
 costs at least one `send`/`recv` syscall, occasionally more for partial
@@ -275,25 +278,25 @@ through the kernel at all; the only kernel entries are synchronization syscalls,
 and only when a thread actually has to wait or wake. That is why `shm` lands at
 roughly half a syscall per message instead of one.
 
-The `shm` rows also show many `syscall_errors` (441,597 producer, 1,332,938
+The `shm` rows also show many `syscall_errors` (1,011,695 producer, 1,650,445
 consumer). These are consistent with `futex(FUTEX_WAIT)` returning `EAGAIN` when
 the condition changes between the check and the sleep — the normal
-`pthread_cond_wait` race, not data loss. The socket variants report zero errors.
+`pthread_cond_wait` race, not data loss. The socket variants report only 2–3
+errors each, all in the first interval, during process startup.
 
 ### 2. Why does the `shm` variant behave differently from the socket ones?
 
 `shm` sets up a shared mapping once (`shm_open` + `mmap`) and then both sides read
 and write the same pages directly. The protocol is a bounded ring buffer (100
-slots) protected by a process-shared mutex and condition variable — the same
-structures the socket variants use only for connection setup. As long as the
+slots) protected by a process-shared mutex and condition variable. As long as the
 buffer is neither full nor empty, lock/unlock and signal are plain user-space
 atomics and never enter the kernel. Only when a side has to block (buffer
-full/empty) or wake the peer does a `futex` syscall occur; that is the ~0.5
-syscalls/message and the source of the `EAGAIN` "errors".
+full/empty) or wake the peer does a `futex` syscall occur; that is the
+0.46–0.56 syscalls/message and the source of the `EAGAIN` "errors".
 
 Sockets cannot avoid the kernel: every message is copied through the socket
 layer with a `send`/`recv` syscall per side. Consequently the market-data
-histogram is approximately 100% `<10us` for every IPC (>=99.95%; messages are
+histogram is approximately 100% `<10us` for every IPC (>=99.88%; messages are
 tiny and the syscalls are short), but `shm` reaches the same throughput with half
 the kernel crossings. On this workload the difference is **count**, not latency;
 the latency difference appears in the I/O-bound workload below.
@@ -303,31 +306,35 @@ the latency difference appears in the I/O-bound workload below.
 `cpu-intensive` is dominated by user-space Collatz computation, so the kernel
 sees very little activity:
 
-* `net`: only 458–562 syscalls/s, and **99.8–99.9% of them are `<10us`**; there
-  is essentially nothing in `<1ms` or `<10ms`.
-* `shm`/`unix`: **0** syscalls in the sampled windows. The consumer spends the
-  interval computing, and the producer computes all values before one bulk
-  `writev` (unix) or updates the shared buffer with mostly uncontended
-  synchronization. Startup syscalls (`shm_open`/`mmap`, `socket`/`connect`) and
-  the final bulk transfer happen outside the sampled compute window. The `net`
-  variant is the fair same-workload reference for the syscall profile.
+* `net`: only 441–471 syscalls/s on average, and **99.7–99.8% of them are
+  `<10us`**; almost all are `sendto` (producer) or `recvfrom` (consumer).
+* `shm` (both sides) and the `unix` producer: 35–42 startup syscalls (`execve`,
+  `mmap`, `openat`, …) in the first interval, then **0** while the process
+  computes. The `unix` producer also waits about 306 ms in `accept` for the
+  consumer.
+* `unix` consumer: it does not compute during the run. The producer computes all
+  values before one bulk `writev`, so the consumer sits in a single `readv`
+  (shown as `syscall_19`) for 10.0 s, until the time cap ends the run.
+  `cpu_percent` is 0 and `off_cpu_ms` is 10,004.
 
-`io-intensive` shifts the histogram into the slow buckets:
+`io-intensive` moves a large part of the histogram into slower buckets:
 
-* Consumers do a `write` **and an `fsync` per message**. Only 11–31% of their
-  syscalls are `<10us`, about 33% fall in `<1ms`, and the TCP consumer has
-  another **33% in `<10ms`** — these are the blocked `write`/`fsync` calls, not
-  IPC.
-* The `shm` producer is interesting: half of its syscalls are `<1ms` even though
-  it only touches shared memory. Those are `futex` waits blocked behind the
-  consumer, which is stalled in `fsync`; the syscall duration therefore includes
-  the consumer's I/O time. The `unix`/`net` producers only send and stay at about
-  99% `<10us`.
+* Consumers receive, `write` **and `fsync` every message**. The three calls are
+  about equally frequent, and each takes a different time: on average about
+  7–9 us for `futex`/`recvfrom`, 44–46 us for `write` and 620–650 us for
+  `fsync`. This is why about 33% of their syscalls fall in `<1ms`: the disk
+  flush, not IPC, dominates their waiting.
+* The `shm` producer has half of its syscalls in `<1ms` although it only touches
+  shared memory. These are `futex` waits (359 us on average) behind the consumer,
+  which is busy in `fsync`, so the consumer's I/O time shows up in the producer.
+* The `unix` producer has 99.2% of its `sendto` calls in `<10us`, but 48 calls
+  take `>=10ms`: these block on a full socket buffer and account for most of its
+  roughly 7 s spent in `sendto`. The `net` producer hands all 10,000 messages to
+  the TCP buffer within one interval.
 
 The histogram therefore answers the question directly: **cpu-intensive time is
-spent in user space with few fast syscalls; io-intensive time is spent blocked
-in long `write`/`fsync` syscalls**, visible as a move from the `<10us` bucket
-into `<1ms` and `<10ms`.
+spent in user space with few fast syscalls; io-intensive time is spent blocked in
+syscalls**, mainly `fsync`, visible as a move from the `<10us` bucket into `<1ms`.
 
 ## Verification and live evidence
 
@@ -343,9 +350,7 @@ bazel build //...
 Current result:
 
 * `bazel build //...` succeeds.
-* `./verify.sh` reports **93 PASS, 1 WARN, 0 FAIL**.
-* The warning is the expected all-zero `cpu-intensive` `shm`/`unix` files, which
-  are explained in Notes.
+* `./verify.sh` reports **93 PASS, 0 WARN, 0 FAIL**.
 * `clang-format` and shell syntax checks pass. `shellcheck` is not installed on
   this host, so that optional check is skipped.
 * The dashboard compiles, and the artifact-preserving `submission.sh` runner is
@@ -380,6 +385,7 @@ full output and are omitted here for readability.
     "mmap": 8,
     "close": 5,
     "read": 3,
+    "write": 1,
     "openat": 3,
     "socket": 1,
     "accept": 1,
@@ -418,9 +424,8 @@ This run demonstrates the bonus path on the default input: the 100 `sendto`
 calls match the 100-line feed, the server's `accept` waited about 308 ms for the
 consumer, CPU time stayed low (`2.15 ms`, `0.21%`), the process took 66 user page
 faults, and the syscall-level I/O counters counted 104 operations. The
-per-syscall table and top-N list were emitted, confirming the corrected
-snapshot ordering. The committed 18 files intentionally keep the required
-schema; this live excerpt is the bonus evidence.
+per-syscall table and top-N list were emitted. The committed 18 result files
+contain the same fields; this excerpt shows them on the short default input.
 
 ## Reproducing
 
@@ -522,24 +527,37 @@ LLM answer was therefore never treated as proof. The proof was the behaviour of
 the program: reruns, debugging and consistency checks on the collected data,
 such as every histogram summing to its interval `syscall_count`.
 
+### One concrete example
+
+* **What we asked:** to check that the report matches the code and the results.
+* **What the LLM found:** 55 of 138 active intervals had no `syscalls_by_name`
+  or `top_syscalls`, because the observer dropped the breakdown whenever the
+  per-syscall sum was larger than `syscall_count`.
+* **What it proposed:** remove that check, since the maps cannot be read at
+  exactly the same instant.
+* **What we did:** reviewed the diff, rebuilt, regenerated all 18 result files and
+  confirmed that 0 of 140 active intervals miss the breakdown.
+
 ## Notes and limitations
 
-* In the committed data, `cpu-intensive` `shm`/`unix` report 0 syscalls because
-  the sampled intervals fall entirely inside the compute phase. This is a real
-  result (the workload is not syscall-bound), not a lost trace.
-* In the committed data, `io-intensive/net` producer is a single burst (10,097
-  sends in one interval) followed by trailing zero intervals while the consumer
-  drains. It is captured because the observer is attached before the consumer
-  connects. The updated `run.sh` stops the observer when the observed target
-  exits, so a regeneration removes the trailing zeros.
-* Overflow of the `>=10ms` bucket is essentially empty in every run.
-* Absolute rates depend on the VM and on concurrent load; the per-message ratios
-  and bucket shifts are the stable, meaningful results.
+* `cpu-intensive` `shm`/`unix` runs are almost all zero after the first interval.
+  This is a real result (the workload is not syscall-bound), not a lost trace.
+* `cpu-intensive` and `io-intensive` runs are capped at 10 s, so the slow
+  `cpu-intensive` variants do not run to completion.
+* CPU time is added when a thread is switched out, and off-CPU time when it wakes
+  up. Single intervals can therefore be uneven (`cpu_percent` of 0 followed by
+  more than 100, or 10,004 ms of `off_cpu_ms` in one sample); totals over several
+  intervals are the meaningful values.
+* A thread preempted while running in the kernel is counted as off-CPU instead of
+  runnable delay, because the tracepoint reports a different `prev_state`.
+* `io-intensive/net` producer is a single burst (10,139 syscalls in one
+  interval).
+* The `>=10ms` bucket is almost empty, except for blocking calls such as the
+  `unix` producer's `sendto` on a full socket.
+* Absolute rates and ratios such as the `shm` syscalls per message vary between
+  runs; they depend on the VM and on concurrent load.
 * The optional scheduler and page-fault tracepoints may differ across kernels.
   The observer degrades gracefully but the corresponding fields can stay zero.
-* The committed results lack the bonus fields because the result files were
-  captured with the required-only schema. The live default-feed run above proves
-  that the fields are emitted; a full 18-file bonus regeneration is optional.
 
 ## Compliance checklist
 
@@ -553,5 +571,5 @@ such as every histogram summing to its interval `syscall_count`.
   features, the GUI, LLM use, output examples and limitations.
 * The dashboard reads the committed JSON without modifying `results/`, and
   `submission.sh` keeps demonstration output in `artifacts/`.
-* The required suite passes: **93 PASS, 1 explained WARN, 0 FAIL**.
+* The required suite passes: **93 PASS, 0 WARN, 0 FAIL**.
 * The live smoke test passes: `./verify.sh --live`.

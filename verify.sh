@@ -408,7 +408,6 @@ check_bonus_report 'runnable_delay_ms' "runnable/off-CPU fields documented"
 check_bonus_report 'page_faults' "page faults documented"
 check_bonus_report 'slow_events' "ring-buffer events documented"
 check_bonus_report 'plot_results.py' "plotting workflow documented"
-check_bonus_report 'committed results (predate|lack)' "no-bonus-results limitation documented"
 check_bonus_report 'sudo' "privileged reproduction commands documented"
 
 if grep -Rq '"syscalls_by_name"' results/*.json 2>/dev/null; then

@@ -30,8 +30,8 @@ counters, a bounded ring buffer for slow syscalls, long CLI options, and
 PNG/SVG plotting. A Tkinter dashboard (`gui/`) visualizes all 18 committed
 scenarios and can launch a fresh run without touching the submitted artifacts.
 
-The 18 committed result files contain 153 samples, 104 active intervals,
-`start_failures = 0` and 6 `unmatched_exits`. The main result is structural:
+The 18 committed result files contain 187 samples, 140 active intervals,
+`start_failures = 0` and `unmatched_exits = 0`. The main result is structural:
 for the same 8,000,000-message market-data workload, sockets need about one
 syscall per message per side, while shared memory needs about half a syscall
 per message because most synchronization stays in user space.
@@ -180,10 +180,8 @@ and live evidence where available.
 | RSS, minor/major fault split, block I/O latency, per-resource I/O, stack traces | Not implemented |
 | Multi-process trees, observer-overhead measurement, application metrics, tool comparison, new scenarios | Not implemented |
 
-The committed 18 result files intentionally keep the required schema. A live
-default-feed run in [REPORT.md](REPORT.md) demonstrates the optional JSON fields;
-the complete 18-file bonus regeneration is left as an optional step because it
-changes the measurement tables.
+The 18 committed result files include these optional fields.
+[REPORT.md](REPORT.md) also shows a short live run on the default input.
 
 ## Building and running
 
@@ -320,9 +318,9 @@ It loads the 18 committed `results/*.json` files and provides:
   plots, and open `plots/index.html` or `results/`.
 
 The dashboard only reads the JSON it is given and does not invent missing
-fields. The committed results use the required schema, so bonus panels explain
-that a privileged regeneration is needed. Start the GUI as your normal user; the
-observer is the only component that needs root.
+fields. The committed results contain the bonus fields, so all panels have data.
+Start the GUI as your normal user; the observer is the only component that needs
+root.
 
 ### Submission runner and preserved artifacts
 
@@ -390,8 +388,8 @@ the system load. The solution is evaluated based on:
   temporary larger `market-data/updates.txt` for measurement and restores the
   original file on exit; the submitted `updates.txt` is the shipped 100-line
   input.
-* The committed results use the required JSON schema; optional bonus fields are
-  additive and are documented with live evidence in `REPORT.md`.
+* The committed results contain the required JSON fields and the optional bonus
+  fields.
 
 ## Resources
 
