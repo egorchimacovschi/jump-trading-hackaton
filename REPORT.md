@@ -358,6 +358,78 @@ least one active interval, and restores the original feed on exit.
   reported metrics; workloads are unmodified (the temporary larger market-data
   input is restored by the helper).
 * Bonus features are implemented in the same observer and documented above;
-  the committed results lack their fields because no privileged run was
-  possible in this environment. `verify.sh` performs static bonus detection and
-  validation, while `--live` is the root-only runtime smoke test.
+  the committed results lack their fields because they were generated before
+  the bonus metrics were added, while the live default-feed smoke run below
+  confirms the fields are emitted. `verify.sh` performs static bonus detection,
+  while `--live` is the root-only runtime smoke test.
+
+### Live bonus evidence (default feed)
+
+A live smoke run with the default 100-line `market-data` feed (the committed `updates.txt` was not modified) produced:
+
+```json
+{
+  "syscall_count": 152,
+  "syscalls_by_name": {
+    "sendto": 100,
+    "mmap": 8,
+    "close": 5,
+    "syscall_5": 4,
+    "read": 3,
+    "syscall_10": 3,
+    "syscall_12": 3,
+    "rt_sigaction": 3,
+    "openat": 3,
+    "pread64": 2
+  },
+  "top_syscalls": [
+    {
+      "name": "accept",
+      "count": 1,
+      "total_us": 307665,
+      "max_us": 307665
+    },
+    {
+      "name": "execve",
+      "count": 1,
+      "total_us": 848,
+      "max_us": 848
+    },
+    {
+      "name": "sendto",
+      "count": 100,
+      "total_us": 251,
+      "max_us": 13
+    },
+    {
+      "name": "mmap",
+      "count": 8,
+      "total_us": 61,
+      "max_us": 14
+    },
+    {
+      "name": "bind",
+      "count": 1,
+      "total_us": 38,
+      "max_us": 38
+    }
+  ],
+  "cpu_time_ms": 2.15,
+  "cpu_percent": 0.21,
+  "context_switches": 2,
+  "page_faults": 66,
+  "read_bytes": 1694,
+  "write_bytes": 5726,
+  "io_operations": 104,
+  "io_errors": 0,
+  "slow_events": [
+    {
+      "timestamp_ms": 18337862.702,
+      "pid": 104572,
+      "syscall_id": 43,
+      "syscall": "accept",
+      "duration_us": 307666.0
+    }
+  ]
+}
+```
