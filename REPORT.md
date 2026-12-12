@@ -37,8 +37,8 @@ Two details matter for the numbers below:
   connects. Producers with a server socket block in `accept()`, and the shm
   producer blocks on a full buffer, so this catches short producers (e.g.
   `io-intensive/net`) that would otherwise finish before the observer is
-  loaded. For **consumer** runs the observer attaches just after the consumer
-  starts.
+  loaded. For **consumer** runs the observer also attaches while the consumer
+  is stopped, before it resumes.
 * `market-data` normally consumes a 100-line feed (~0.07 s). To get a steady
   state, the feed was repeated to **8,000,000 lines** (~10–15 s per run) with
   the helper `improve_data.sh`, which restores the original 100-line file on
@@ -53,10 +53,11 @@ The committed data below predates that change; `bash improve_data.sh`
 regenerates all 18 files with the new behavior.
 
 All 18 files were produced by the `run.sh` pipeline. The six `market-data` files
-and `io-intensive/net` producer were (re)collected with the 8M-line feed; the
-remaining `io-intensive` / `cpu-intensive` files were collected earlier with the
-same pipeline under a ~6 s cap (some `cpu-intensive` / `shm` variants run for
-minutes). All files use the same JSON format and steady-state method.
+were (re)collected with the 8M-line feed; `io-intensive/net` uses its 10,000-line
+feed, and the remaining `io-intensive` / `cpu-intensive` files were collected
+earlier with the same pipeline under a ~6 s cap (some `cpu-intensive` / `shm`
+variants run for minutes). All files use the same JSON format and steady-state
+method.
 
 Means below are over *active* intervals (intervals with `syscall_count > 0`);
 in the committed runs the first/last interval can be partial because the
@@ -205,9 +206,10 @@ documented as a limitation rather than fabricated.
 `futex`, `epoll_wait`) to the number of completed calls in the interval.
 `top_syscalls` contains the five syscalls with the largest interval duration,
 with `count`, interval `total_us`, and cumulative `max_us`. Syscall ids outside
-the 0..1023 table are reported as `other`; if the per-syscall sum does not match
-`syscall_count`, the user-space side omits the breakdown instead of printing an
-inconsistent result.
+the 0..1023 table are reported as `other`. The per-syscall maps are read before
+the aggregate stats snapshot, so the breakdown can lag slightly behind
+`syscall_count` by syscalls in flight; if it ever exceeds `syscall_count`, the
+user-space side omits the breakdown instead of printing an inconsistent result.
 
 Illustrative shape (not a measurement):
 

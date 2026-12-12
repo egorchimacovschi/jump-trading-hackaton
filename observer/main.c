@@ -484,10 +484,10 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 		if (extra_delta)
 			attributed += extra_delta->other_syscalls;
 
-		if (attributed != calls) {
+		if (attributed > calls) {
 			if (!warned) {
 				fprintf(stderr,
-					"warning: per-syscall sum %llu != "
+					"warning: per-syscall sum %llu > "
 					"syscall_count %llu; omitting "
 					"breakdown\n",
 					(unsigned long long)attributed, calls);
@@ -830,13 +830,13 @@ int main(int argc, char **argv)
 		if (stopping)
 			break; /* don't emit a partial interval */
 
-		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
-		if (err) {
-			fprintf(stderr, "Failed to read stats: %s\n",
-				strerror(-err));
-			goto out;
-		}
-
+		/*
+		 * Read the per-syscall and optional maps before the aggregate
+		 * stats map. A syscall can complete between two map reads, and
+		 * the aggregate snapshot must be the newest one; otherwise the
+		 * per-syscall sum can exceed syscall_count and the breakdown is
+		 * discarded under load.
+		 */
 		for (id = 0; id < MAX_SYSCALLS; id++) {
 			__u64 sum;
 			__u64 max;
@@ -880,10 +880,6 @@ int main(int argc, char **argv)
 			}
 		}
 
-		delta = cur;
-		stats_sub(&delta, &prev);
-		prev = cur;
-
 		err = read_extra(skel->maps.extra_stats, ncpus, percpu_extra,
 				 &cur_extra);
 		if (err) {
@@ -900,6 +896,16 @@ int main(int argc, char **argv)
 			extra_sub(&delta_extra, &prev_extra);
 			prev_extra = cur_extra;
 		}
+
+		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
+		if (err) {
+			fprintf(stderr, "Failed to read stats: %s\n",
+				strerror(-err));
+			goto out;
+		}
+		delta = cur;
+		stats_sub(&delta, &prev);
+		prev = cur;
 
 		clock_gettime(CLOCK_MONOTONIC, &wall_now);
 		{
