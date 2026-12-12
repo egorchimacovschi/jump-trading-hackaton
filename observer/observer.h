@@ -46,6 +46,13 @@ struct extra_stats {
 	__u64 other_syscalls;
 };
 
+struct slow_event {
+	__u64 timestamp_ns;
+	__u64 duration_ns;
+	__u32 pid;
+	__s32 syscall_id;
+};
+
 struct syscall_stats {
 	/* Completed syscalls, bucketed by duration. */
 	__u64 duration_hist[SYSCALL_HIST_BUCKETS];

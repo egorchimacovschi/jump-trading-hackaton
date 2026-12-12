@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <getopt.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -15,6 +16,8 @@
 
 #define SAMPLE_INTERVAL_SEC 1
 #define MAX_TOP_SYSCALLS 5
+#define MAX_SLOW_EVENTS 16
+#define DEFAULT_SLOW_THRESHOLD_US 1000ULL
 
 static volatile sig_atomic_t stopping;
 
@@ -35,6 +38,72 @@ static int parse_pid(const char *str, pid_t *pid)
 		return -1;
 
 	*pid = (pid_t)val;
+	return 0;
+}
+
+static int parse_long_option(const char *str, long min, long max, long *out)
+{
+	char *end;
+	long val;
+
+	errno = 0;
+	val = strtol(str, &end, 10);
+	if (errno || end == str || *end || val < min || val > max)
+		return -1;
+
+	*out = val;
+	return 0;
+}
+
+static int parse_u64_option(const char *str, unsigned long long max,
+			    unsigned long long *out)
+{
+	char *end;
+	unsigned long long val;
+
+	errno = 0;
+	val = strtoull(str, &end, 10);
+	if (errno || end == str || *end || val > max)
+		return -1;
+
+	*out = val;
+	return 0;
+}
+
+static void usage(const char *prog)
+{
+	fprintf(stderr,
+		"Usage: %s [options] PID\n"
+		"  -i, --interval SEC       sample interval in seconds "
+		"(default 1)\n"
+		"  -d, --duration SEC       stop after SEC seconds (0 = until "
+		"Ctrl-C)\n"
+		"  -o, --output FILE        write JSON lines to FILE (default "
+		"stdout)\n"
+		"  -s, --slow-threshold-us US\n"
+		"                           emit syscalls slower than US "
+		"microseconds\n"
+		"                           (default 1000)\n"
+		"  -v, --verbose            report optional tracepoint "
+		"attachments\n"
+		"  -q, --quiet              suppress status messages\n"
+		"  -h, --help               show this help\n",
+		prog);
+}
+
+struct slow_event_buf {
+	struct slow_event *events;
+	int count;
+	int max;
+};
+
+static int on_slow_event(void *ctx, void *data, size_t size)
+{
+	struct slow_event_buf *buf = ctx;
+
+	if (size < sizeof(struct slow_event) || buf->count >= buf->max)
+		return 0;
+	buf->events[buf->count++] = *(const struct slow_event *)data;
 	return 0;
 }
 
@@ -378,7 +447,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 			 const __u64 *maxs, int per_syscall_ok,
 			 const struct extra_stats *extra,
 			 const struct extra_stats *extra_delta,
-			 double wall_delta_ns, int extra_ok)
+			 double wall_delta_ns, int extra_ok,
+			 const struct slow_event *events, int nevents)
 {
 	static int warned;
 	struct top_entry top[MAX_TOP_SYSCALLS];
@@ -505,6 +575,19 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 		       (unsigned long long)extra_delta->io_errors);
 	}
 
+	printf(",\"slow_events\":[");
+	for (i = 0; i < nevents; i++) {
+		name = syscall_name(events[i].syscall_id, fallback,
+				    sizeof(fallback));
+		printf("%s{\"timestamp_ms\":%.3f,\"pid\":%u,"
+		       "\"syscall_id\":%d,\"syscall\":\"%s\","
+		       "\"duration_us\":%.1f}",
+		       i ? "," : "", (double)events[i].timestamp_ns / 1000000.0,
+		       (unsigned int)events[i].pid, (int)events[i].syscall_id,
+		       name, (double)events[i].duration_ns / 1000.0);
+	}
+	printf("]");
+
 	printf("}\n");
 	fflush(stdout);
 }
@@ -520,17 +603,20 @@ static void disable_optional_autoattach(struct observer_bpf *skel)
 
 static void attach_optional(struct bpf_program *prog, const char *category,
 			    const char *name, const char *label,
-			    struct bpf_link **links, int *nlinks)
+			    struct bpf_link **links, int *nlinks, int report)
 {
 	struct bpf_link *link;
 
 	link = bpf_program__attach_tracepoint(prog, category, name);
 	if (!link) {
-		fprintf(stderr,
-			"warning: optional tracepoint %s unavailable: %s\n",
-			label, strerror(errno));
+		if (report)
+			fprintf(stderr,
+				"optional tracepoint %s unavailable: %s\n",
+				label, strerror(errno));
 		return;
 	}
+	if (report)
+		fprintf(stderr, "attached optional tracepoint %s\n", label);
 	links[(*nlinks)++] = link;
 }
 
@@ -547,23 +633,103 @@ int main(int argc, char **argv)
 	struct bpf_link *optional_links[8] = {0};
 	struct timespec wall_prev, wall_now;
 	struct thread_state main_state = {0};
+	struct slow_event slow_events[MAX_SLOW_EVENTS] = {0};
+	struct slow_event_buf slow_buf = {0};
+	struct ring_buffer *rb = NULL;
 	struct observer_bpf *skel = NULL;
+	unsigned long long slow_threshold_us = DEFAULT_SLOW_THRESHOLD_US;
+	static const struct option long_options[] = {
+		{"interval", required_argument, 0, 'i'},
+		{"duration", required_argument, 0, 'd'},
+		{"output", required_argument, 0, 'o'},
+		{"slow-threshold-us", required_argument, 0, 's'},
+		{"verbose", no_argument, 0, 'v'},
+		{"quiet", no_argument, 0, 'q'},
+		{"help", no_argument, 0, 'h'},
+		{0, 0, 0, 0},
+	};
+	const char *output_path = NULL;
+	time_t run_start;
 	__u64 wall_delta_ns = 0;
 	__u32 main_tid;
+	long duration_sec = 0;
+	int interval_sec = SAMPLE_INTERVAL_SEC;
+	int ring_warned = 0;
+	int option_index = 0;
 	int extra_warned = 0;
 	int map_warned = 0;
 	int nlinks = 0;
+	int verbose = 0;
+	int quiet = 0;
 	int ret = 1;
 	int ncpus;
 	pid_t pid;
 	int err;
 	int id;
 	int i;
+	int opt;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
+	while ((opt = getopt_long(argc, argv, "i:d:o:s:vqh", long_options,
+				  &option_index)) != -1) {
+		long value;
+
+		switch (opt) {
+		case 'i':
+			if (parse_long_option(optarg, 1, 3600, &value)) {
+				fprintf(stderr, "Invalid interval: %s\n",
+					optarg);
+				return 1;
+			}
+			interval_sec = value;
+			break;
+		case 'd':
+			if (parse_long_option(optarg, 0, 86400, &value)) {
+				fprintf(stderr, "Invalid duration: %s\n",
+					optarg);
+				return 1;
+			}
+			duration_sec = value;
+			break;
+		case 'o':
+			output_path = optarg;
+			break;
+		case 's':
+			if (parse_u64_option(optarg, 1000000000ULL,
+					     &slow_threshold_us)) {
+				fprintf(stderr, "Invalid slow threshold: %s\n",
+					optarg);
+				return 1;
+			}
+			break;
+		case 'v':
+			verbose = 1;
+			break;
+		case 'q':
+			quiet = 1;
+			break;
+		case 'h':
+			usage(argv[0]);
+			return 0;
+		default:
+			usage(argv[0]);
+			return 1;
+		}
+	}
+
+	if (optind != argc - 1 || parse_pid(argv[optind], &pid)) {
+		usage(argv[0]);
 		return 1;
 	}
+
+	if (output_path && strcmp(output_path, "-") != 0) {
+		if (!freopen(output_path, "w", stdout)) {
+			perror(output_path);
+			return 1;
+		}
+	}
+
+	slow_buf.events = slow_events;
+	slow_buf.max = MAX_SLOW_EVENTS;
 
 	ncpus = libbpf_num_possible_cpus();
 	if (ncpus <= 0) {
@@ -595,6 +761,7 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	skel->rodata->target_tgid = pid;
+	skel->rodata->slow_threshold_ns = slow_threshold_us * 1000ULL;
 	disable_optional_autoattach(skel);
 
 	err = observer_bpf__load(skel);
@@ -620,29 +787,46 @@ int main(int argc, char **argv)
 	}
 
 	attach_optional(skel->progs.on_sched_switch, "sched", "sched_switch",
-			"sched_switch", optional_links, &nlinks);
+			"sched_switch", optional_links, &nlinks,
+			verbose && !quiet);
 	attach_optional(skel->progs.on_sched_migrate_task, "sched",
 			"sched_migrate_task", "sched_migrate_task",
-			optional_links, &nlinks);
+			optional_links, &nlinks, verbose && !quiet);
 	attach_optional(skel->progs.on_sched_wakeup, "sched", "sched_wakeup",
-			"sched_wakeup", optional_links, &nlinks);
+			"sched_wakeup", optional_links, &nlinks,
+			verbose && !quiet);
 	attach_optional(skel->progs.on_sched_process_fork, "sched",
 			"sched_process_fork", "sched_process_fork",
-			optional_links, &nlinks);
+			optional_links, &nlinks, verbose && !quiet);
 	attach_optional(skel->progs.on_page_fault, "exceptions",
 			"page_fault_user", "page_fault_user", optional_links,
-			&nlinks);
+			&nlinks, verbose && !quiet);
+
+	rb = ring_buffer__new(bpf_map__fd(skel->maps.slow_events),
+			      on_slow_event, &slow_buf, NULL);
+	if (!rb && !quiet)
+		fprintf(stderr,
+			"warning: cannot create slow-event ring buffer: %s\n",
+			strerror(errno));
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	if (!quiet)
+		fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	if (verbose && !quiet)
+		fprintf(stderr,
+			"interval=%ds, optional tracepoints=%d, "
+			"slow threshold=%llu us\n",
+			interval_sec, nlinks, slow_threshold_us);
+
+	run_start = time(NULL);
 	clock_gettime(CLOCK_MONOTONIC, &wall_prev);
 
 	while (!stopping) {
 		int per_syscall_ok = 1;
 		int extra_ok;
 
-		sleep(SAMPLE_INTERVAL_SEC);
+		sleep(interval_sec);
 		if (stopping)
 			break; /* don't emit a partial interval */
 
@@ -730,19 +914,37 @@ int main(int argc, char **argv)
 			wall_delta_ns = delta_ns;
 			wall_prev = wall_now;
 		}
+		slow_buf.count = 0;
+		if (rb) {
+			while ((err = ring_buffer__poll(rb, 0)) > 0)
+				;
+			if (err < 0 && !ring_warned) {
+				fprintf(stderr,
+					"Failed to poll slow-event ring "
+					"buffer: %s\n",
+					strerror(-err));
+				ring_warned = 1;
+			}
+		}
 
 		print_sample(pid, &delta, per_syscall_ok ? delta_counts : NULL,
 			     per_syscall_ok ? delta_time : NULL,
 			     per_syscall_ok ? cur_max : NULL, per_syscall_ok,
 			     extra_ok ? &cur_extra : NULL,
 			     extra_ok ? &delta_extra : NULL,
-			     extra_ok ? (double)wall_delta_ns : 0.0, extra_ok);
+			     extra_ok ? (double)wall_delta_ns : 0.0, extra_ok,
+			     slow_events, slow_buf.count);
+
+		if (duration_sec > 0 &&
+		    (long)(time(NULL) - run_start) >= duration_sec)
+			break;
 	}
 	ret = 0;
 
 out:
 	for (i = 0; i < nlinks; i++)
 		bpf_link__destroy(optional_links[i]);
+	ring_buffer__free(rb);
 	observer_bpf__destroy(skel);
 	free(percpu);
 	free(percpu_extra);

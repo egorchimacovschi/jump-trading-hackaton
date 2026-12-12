@@ -8,6 +8,7 @@
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 const volatile __u32 target_tgid;
+const volatile __u64 slow_threshold_ns;
 
 /* Syscall entry time per thread */
 struct {
@@ -58,6 +59,11 @@ struct {
 	__type(key, __u32);
 	__type(value, struct thread_state);
 } thread_state SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 18);
+} slow_events SEC(".maps");
 
 static __always_inline bool is_target(__u64 pid_tgid)
 {
@@ -157,6 +163,19 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 
 	delta = bpf_ktime_get_ns() - *start;
 	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+
+	if (delta >= slow_threshold_ns) {
+		struct slow_event *event;
+
+		event = bpf_ringbuf_reserve(&slow_events, sizeof(*event), 0);
+		if (event) {
+			event->timestamp_ns = bpf_ktime_get_ns();
+			event->duration_ns = delta;
+			event->pid = pid_tgid;
+			event->syscall_id = ctx->id;
+			bpf_ringbuf_submit(event, 0);
+		}
+	}
 
 	bucket = duration_bucket(delta);
 	if (bucket >= SYSCALL_HIST_BUCKETS)
