@@ -67,7 +67,7 @@ The five histogram buckets are `<10us`, `<100us`, `<1ms`, `<10ms` and `>=10ms`.
 `start_failures` counts failures to store an entry timestamp. Both make lost
 events visible instead of silently producing inconsistent data.
 
-### Bonus metrics
+### Bonus features
 
 The optional tracepoints are attached one by one. If a tracepoint is unavailable,
 the observer continues and the required output remains valid; `-v` reports which
@@ -419,10 +419,9 @@ above.
   and bucket shifts are the stable, meaningful results.
 * The optional scheduler and page-fault tracepoints may differ across kernels.
   The observer degrades gracefully but the corresponding fields can stay zero.
-* The committed results do not include the bonus fields because the result files
-  were captured with the required-only schema. The live default-feed run above
-  proves that the fields are emitted; a full 18-file bonus regeneration is
-  optional.
+* The committed results lack the bonus fields because the result files were
+  captured with the required-only schema. The live default-feed run above proves
+  that the fields are emitted; a full 18-file bonus regeneration is optional.
 
 ## Compliance checklist
 
