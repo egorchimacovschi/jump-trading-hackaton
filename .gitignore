@@ -1,0 +1,21 @@
+# Bazel
+/bazel-*
+/.bazel-cache/
+
+# Editor/OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Python (if scripts added later)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local logs
+*.log
