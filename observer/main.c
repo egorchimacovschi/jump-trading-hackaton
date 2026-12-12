@@ -49,17 +49,25 @@ static void stats_add(struct syscall_stats *dst,
 	dst->start_failures += src->start_failures;
 }
 
+static __u64 sub_u64(__u64 cur, __u64 prev)
+{
+	return cur >= prev ? cur - prev : 0;
+}
+
 static void stats_sub(struct syscall_stats *dst,
 			  const struct syscall_stats *src)
 {
 	int b;
 
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		dst->duration_hist[b] -= src->duration_hist[b];
+		dst->duration_hist[b] =
+			sub_u64(dst->duration_hist[b], src->duration_hist[b]);
 
-	dst->errors -= src->errors;
-	dst->unmatched_exits -= src->unmatched_exits;
-	dst->start_failures -= src->start_failures;
+	dst->errors = sub_u64(dst->errors, src->errors);
+	dst->unmatched_exits =
+		sub_u64(dst->unmatched_exits, src->unmatched_exits);
+	dst->start_failures =
+		sub_u64(dst->start_failures, src->start_failures);
 }
 
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
