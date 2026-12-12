@@ -186,6 +186,139 @@ in user space with few, fast syscalls; io-intensive time is spent blocked in
 long `write`/`fsync` syscalls**, visible as a move from the `<10us` bucket into
 `<1ms` and `<10ms`.
 
+## Bonus features
+
+The required observer is unchanged. All bonus output is additive: existing keys,
+types and semantics are preserved, and the extra fields are emitted by the same
+C/eBPF/libbpf binary. The optional tracepoints are attached one by one; if a
+tracepoint is unavailable, the observer continues and the required output stays
+valid (use `-v` to see which optional probes were attached).
+
+The committed JSON files predate these bonus fields, so they contain only the
+required schema. The code below is implemented and statically validated by
+`bazel build //...` and `verify.sh`; live measurements require root and are
+documented as a limitation rather than fabricated.
+
+### Per-syscall breakdown and top-N
+
+`syscalls_by_name` maps the observed syscall name (for example `read`, `write`,
+`futex`, `epoll_wait`) to the number of completed calls in the interval.
+`top_syscalls` contains the five syscalls with the largest interval duration,
+with `count`, interval `total_us`, and cumulative `max_us`. Syscall ids outside
+the 0..1023 table are reported as `other`; if the per-syscall sum does not match
+`syscall_count`, the user-space side omits the breakdown instead of printing an
+inconsistent result.
+
+Illustrative shape (not a measurement):
+
+```json
+{"syscalls_by_name":{"futex":120,"read":80,"write":40,"other":1},
+ "top_syscalls":[{"name":"futex","count":120,"total_us":840,"max_us":410}]}
+```
+
+The maps are per-CPU arrays keyed by syscall id (`syscall_counts`,
+`syscall_time_ns`, `syscall_max_ns`); the user side sums all CPUs and emits
+interval deltas.
+
+### Scheduler, CPU, thread and wait metrics
+
+The observer also attaches `sched_switch`, `sched_wakeup`,
+`sched_migrate_task` and `sched_process_fork` when available. Per-thread state
+is kept in a hash map (`thread_state`) and the target's initial thread is seeded
+before attachment, so startup activity is included.
+
+* `cpu_time_ms` is cumulative on-CPU time measured at `sched_switch`.
+* `cpu_percent` is `100 * delta_cpu_time / delta_wall_time`, using
+  `CLOCK_MONOTONIC` in user space. With multiple threads it can exceed 100%.
+* `context_switches` counts switches where a target thread leaves a CPU.
+* `cpu_migrations` counts `sched_migrate_task` events for target threads.
+* `thread_starts` / `thread_exits` count fork/exit events for the target
+  process; threads are also added lazily on their first syscall.
+* `runnable_delay_ms` is time ready-but-not-running (from wakeup or preemption
+  until the next run); `off_cpu_ms` is blocked/off-CPU time. Both are interval
+  counters. Runnable and blocked time are deliberately kept separate.
+* `page_faults` counts `exceptions/page_fault_user` events for the target.
+
+Illustrative shape (not a measurement):
+
+```json
+{"cpu_time_ms":2000.000,"cpu_percent":12.50,"context_switches":100,
+ "cpu_migrations":4,"thread_starts":2,"thread_exits":1,
+ "runnable_delay_ms":0.350,"off_cpu_ms":8.200,"page_faults":42}
+```
+
+### I/O activity
+
+Successful `read`/`write`/`recvfrom`/`recvmsg`/`sendto`/`sendmsg` return values
+are accumulated into `read_bytes`/`write_bytes`; `io_operations` and
+`io_errors` count completed and failed operations. This is syscall-level
+accounting: it does not claim per-file/socket attribution, and it does not
+measure block-device latency. Minor/major page-fault classification and RSS
+are not implemented because the observer deliberately avoids `/proc`.
+
+### Slow syscalls, ring buffer and CLI
+
+`on_sys_exit` reserves a ring-buffer record when a syscall duration is at least
+the configured threshold. The user side drains the ring buffer once per sample
+and emits at most 16 records in `slow_events`:
+
+```json
+{"slow_events":[{"timestamp_ms":123456.789,"pid":1234,"syscall_id":1,
+                 "syscall":"write","duration_us":2400.0}]}
+```
+
+CLI options (the original `./observer PID` invocation is unchanged):
+
+```console
+sudo ./bazel-bin/observer/observer \
+  --interval 1 --duration 10 --slow-threshold-us 500 \
+  --output /tmp/observer.jsonl -v PID
+```
+
+`--duration 0` (the default) runs until Ctrl-C; `--slow-threshold-us 0` captures
+every syscall. The ring buffer is bounded; under extreme load the kernel can
+drop records, and the JSON intentionally does not invent a count for them.
+`-q` suppresses status messages, `-v` reports optional tracepoint attachment.
+
+### Plotting
+
+`scripts/plot_results.py` reads `results/*.json` and writes
+`plots/index.html` plus per-file charts. With matplotlib available it produces
+PNGs; otherwise it has a dependency-free SVG fallback. It plots the syscall
+rate, duration histogram, and a per-syscall top-N chart when the optional field
+exists. The committed `plots/` were generated from the existing required-only
+results; per-syscall panels appear after a privileged regeneration.
+
+```console
+python3 scripts/plot_results.py --format png
+python3 scripts/plot_results.py --format svg --output-dir /tmp/observer-svg
+```
+
+### Skipped or not live-verified
+
+* **RSS, minor/major page-fault split, page-fault duration, block I/O latency,
+  per-resource I/O and user-space stack traces** are not implemented. Some
+  require kernel data that is not safely attributable to the process without
+  additional probes; RSS is intentionally not read from `/proc`.
+* **Multi-process trees and application-aware probes** are out of scope.
+* **Live run/result regeneration was not possible here** because the session has
+  no sudo/root and tracefs is permission-protected (`sudo -n true` fails).
+  Therefore the committed results do not contain the bonus fields. To collect
+  evidence, run from the project root:
+
+  ```console
+  bazel build //...
+  sudo -v
+  sudo ./verify.sh --live
+  sudo ./run.sh io-intensive net consumer
+  sudo ./bazel-bin/observer/observer -i 1 -d 10 -s 500 -v PID
+  bash improve_data.sh
+  python3 scripts/plot_results.py --format png
+  ```
+
+  The optional `sched_*`/page-fault tracepoints may differ across kernels; the
+  observer degrades gracefully but the corresponding fields can stay zero.
+
 ## Notes and limitations
 
 * In the committed data, `cpu-intensive` `shm`/`unix` report 0 syscalls
@@ -222,4 +355,7 @@ least one active interval, and restores the original feed on exit.
 * Observer implemented in C with eBPF + `libbpf`; no `/proc` reads for the
   reported metrics; workloads are unmodified (the temporary larger market-data
   input is restored by the helper).
-* Bonus tasks: not attempted; the required observer and analysis are complete.
+* Bonus features are implemented in the same observer and documented above;
+  the committed results lack their fields because no privileged run was
+  possible in this environment. `verify.sh` performs static bonus detection and
+  validation, while `--live` is the root-only runtime smoke test.

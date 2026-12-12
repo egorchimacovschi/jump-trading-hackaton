@@ -281,40 +281,111 @@ else
 	fail "REPORT.md is missing"
 fi
 
-# ---------------------------------------------------------------- bonus (optional)
-section "Bonus features (optional, detection only)"
-bonus=()
-detect_bonus() { # pattern label
-	if grep -Rqi --include='*.c' --include='*.h' -e "$1" observer; then
-		bonus+=("$2")
+# ---------------------------------------------------------------- bonus
+section "Bonus features (static validation; live evidence needs root)"
+bonus_missing=0
+check_bonus_re() { # pattern description file...
+	local pattern=$1 description=$2
+	shift 2
+	if grep -Eq -- "$pattern" "$@" 2>/dev/null; then
+		pass "bonus: $description"
+	else
+		warn "bonus: $description (not found)"
+		bonus_missing=$((bonus_missing + 1))
 	fi
 }
-detect_bonus 'sched_switch|sched_migrate_task|sched_wakeup' "scheduler metrics (CPU time/context switches/runnable delay)"
-detect_bonus 'RINGBUF|ring_buffer' "ring buffer events"
-detect_bonus 'getopt|getopt_long' "observer CLI options"
-detect_bonus 'page_fault|page-fault' "page faults"
-detect_bonus 'per.syscall|syscall breakdown|ctx->id|syscall_id' "per-syscall breakdown"
-detect_bonus 'BPF_MAP_TYPE_HASH.*syscall|syscall_counts' "per-syscall counters"
-if find . -maxdepth 3 -name '*.py' -not -path './support-code/*' -not -path './bazel-*' 2>/dev/null | grep -q .; then
-	bonus+=("analysis/plotting scripts")
+check_bonus_report() { # pattern description
+	if grep -Eqi -- "$1" REPORT.md 2>/dev/null; then
+		pass "bonus report: $2"
+	else
+		warn "bonus report: $2 (missing from REPORT.md)"
+		bonus_missing=$((bonus_missing + 1))
+	fi
+}
+
+check_bonus_re 'syscalls_by_name' "per-syscall JSON breakdown" observer/main.c
+check_bonus_re 'top_syscalls' "top-N slowest syscalls" observer/main.c
+check_bonus_re 'syscall_counts' "per-syscall per-CPU counters" observer/observer.bpf.c
+check_bonus_re 'sched_switch' "scheduler switch accounting" observer/observer.bpf.c
+check_bonus_re 'sched_migrate_task' "CPU migration accounting" observer/observer.bpf.c
+check_bonus_re 'sched_wakeup' "runnable-delay accounting" observer/observer.bpf.c
+check_bonus_re 'sched_process_fork' "thread lifecycle: starts" observer/observer.bpf.c
+check_bonus_re 'cpu_time_ms' "CPU time JSON field" observer/main.c
+check_bonus_re 'cpu_percent' "CPU utilization JSON field" observer/main.c
+check_bonus_re 'context_switches' "context-switch JSON field" observer/main.c
+check_bonus_re 'cpu_migrations' "CPU-migration JSON field" observer/main.c
+check_bonus_re 'runnable_delay_ms' "runnable-delay JSON field" observer/main.c
+check_bonus_re 'off_cpu_ms' "off-CPU JSON field" observer/main.c
+check_bonus_re 'thread_starts' "thread-start JSON field" observer/main.c
+check_bonus_re 'thread_exits' "thread-exit JSON field" observer/main.c
+check_bonus_re 'page_fault_user' "user page-fault tracepoint" observer/observer.bpf.c
+check_bonus_re 'page_faults' "page-fault JSON field" observer/main.c
+check_bonus_re 'read_bytes|write_bytes' "I/O byte accounting" observer/main.c
+check_bonus_re 'io_operations|io_errors' "I/O operation/error accounting" observer/main.c
+check_bonus_re 'BPF_MAP_TYPE_RINGBUF' "ring-buffer map" observer/observer.bpf.c
+check_bonus_re 'bpf_ringbuf_submit' "slow-syscall events" observer/observer.bpf.c
+check_bonus_re 'slow_events' "slow-events JSON field" observer/main.c
+check_bonus_re 'getopt_long' "long CLI options" observer/main.c
+check_bonus_re 'slow-threshold-us' "slow-threshold CLI option" observer/main.c
+check_bonus_re '--interval|--duration|--output' "interval/duration/output CLI options" observer/main.c
+
+if [ -x scripts/plot_results.py ]; then
+	pass "bonus: plotting script is executable"
+else
+	warn "bonus: scripts/plot_results.py is missing or not executable"
+	bonus_missing=$((bonus_missing + 1))
+fi
+if grep -Fq 'matplotlib' scripts/plot_results.py 2>/dev/null; then
+	pass "bonus: matplotlib plotting path"
+else
+	warn "bonus: matplotlib plotting path missing"
+	bonus_missing=$((bonus_missing + 1))
+fi
+if grep -Fq 'svg' scripts/plot_results.py 2>/dev/null; then
+	pass "bonus: dependency-free SVG fallback"
+else
+	warn "bonus: SVG fallback missing"
+	bonus_missing=$((bonus_missing + 1))
+fi
+if [ -f plots/index.html ]; then
+	pass "bonus: generated plots/index.html exists"
+else
+	warn "bonus: plots/index.html is missing"
+	bonus_missing=$((bonus_missing + 1))
+fi
+plot_pngs=$(find plots -maxdepth 1 -name '*-plots.png' 2>/dev/null | wc -l | tr -d ' ')
+if [ "${plot_pngs:-0}" -ge 18 ]; then
+	pass "bonus: ${plot_pngs} generated result PNGs"
+else
+	warn "bonus: only ${plot_pngs:-0}/18 result PNGs generated"
+	bonus_missing=$((bonus_missing + 1))
 fi
 
-if [ "${#bonus[@]}" -eq 0 ]; then
-	info "bonus: none implemented (optional, up to 30 points)"
+check_bonus_report '## Bonus features' "bonus section exists"
+check_bonus_report 'syscalls_by_name' "per-syscall breakdown documented"
+check_bonus_report 'cpu_time_ms' "CPU/time fields documented"
+check_bonus_report 'runnable_delay_ms' "runnable/off-CPU fields documented"
+check_bonus_report 'page_faults' "page faults documented"
+check_bonus_report 'slow_events' "ring-buffer events documented"
+check_bonus_report 'plot_results.py' "plotting workflow documented"
+check_bonus_report 'committed results (predate|lack)' "no-bonus-results limitation documented"
+check_bonus_report 'sudo' "privileged reproduction commands documented"
+
+if grep -Rq '"syscalls_by_name"' results/*.json 2>/dev/null; then
+	pass "bonus: committed results contain per-syscall fields"
 else
-	for feature in "${bonus[@]}"; do
-		info "bonus detected: $feature"
-		if ! grep -Fqi "bonus" REPORT.md 2>/dev/null; then
-			warn "bonus feature '$feature' is not documented in REPORT.md"
-		fi
-	done
-	info "bonus verification is detection-only; review the feature and its REPORT.md notes manually"
+	info "bonus: committed results predate the optional fields (no privileged regeneration here)"
+fi
+if [ "$bonus_missing" -eq 0 ]; then
+	info "bonus: all static checks passed; live runtime validation is still required"
+else
+	info "bonus: $bonus_missing optional static check(s) missing; required suite is unaffected"
 fi
 
 # ---------------------------------------------------------------- submission state
 section "Submission state"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-	for file in REPORT.md run.sh improve_data.sh; do
+	for file in REPORT.md run.sh improve_data.sh scripts/plot_results.py plots/index.html; do
 		if git ls-files --error-unmatch "$file" >/dev/null 2>&1; then
 			pass "tracked: $file"
 		else
@@ -334,7 +405,7 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		warn "$tracked_logs result log file(s) are committed"
 	fi
 	dirty=$(git status --porcelain --untracked-files=all -- \
-		observer REPORT.md run.sh improve_data.sh results)
+		observer REPORT.md run.sh improve_data.sh results scripts plots verify.sh)
 	if [ -z "$dirty" ]; then
 		pass "required deliverables are committed"
 	else

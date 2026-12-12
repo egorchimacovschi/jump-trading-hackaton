@@ -15,6 +15,19 @@ sudo ./bazel-bin/observer/observer <PID>
 Expected output: one JSON line per second with `syscall_count`, `syscall_errors` and `syscall_duration_histogram`.
 Bonus: extend the observer with the metrics below.
 
+## Implemented in this submission
+
+The observer emits the required keys plus optional `syscalls_by_name`,
+`top_syscalls`, `cpu_time_ms`, `cpu_percent`, `context_switches`,
+`cpu_migrations`, `thread_starts`, `thread_exits`, `runnable_delay_ms`,
+`off_cpu_ms`, `page_faults`, `read_bytes`, `write_bytes`, `io_operations`,
+`io_errors` and `slow_events`. Scheduler/fork/page-fault tracepoints are
+attached when available. The CLI accepts `--interval`, `--duration`,
+`--output`, `--slow-threshold-us`, `-v` and `-q`; the original PID-only
+invocation still works. See `REPORT.md` for semantics, examples and the
+no-root limitation.
+
+
 ## Obeserved metrics per process
 
 ### 1. CPU time

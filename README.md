@@ -184,6 +184,15 @@ Run a workload together with the observer:
 The script builds everything, starts the producer and the consumer, attaches the observer to the chosen process (`consumer` by default) and writes one JSON object per second to `results/<workload>-<ipc>-<role>.json`.
 Use these files for the analysis in `REPORT.md`.
 
+The observer also accepts optional `--interval`, `--duration`, `--output`,
+`--slow-threshold-us`, `-v` and `-q` arguments; `./observer PID` remains the
+default 1 s/stdout/Ctrl-C mode. Bonus fields, plotting and the no-root
+limitation are documented in `REPORT.md`. Generate PNG/SVG plots with:
+
+```console
+python3 scripts/plot_results.py --format png   # or --format svg
+```
+
 You can also run the binaries by hand (the producer must start first and input files are opened relative to the variant directory):
 
 ```console
