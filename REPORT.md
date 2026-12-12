@@ -50,6 +50,71 @@ user space with few fast syscalls, while `io-intensive` consumers spend their
 waiting time in `fsync`, which moves a third of their syscalls into the `<1ms`
 bucket.
 
+## How to run
+
+Run from the repository root (`JumpHack/`, contains `MODULE.bazel`).
+
+### Prerequisites
+
+```console
+sudo apt update
+sudo apt install -y build-essential clang llvm libbpf-dev bpftool
+ARCH=$(dpkg --print-architecture)
+sudo curl -fL -o /usr/local/bin/bazel \
+  "https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-$ARCH"
+sudo chmod +x /usr/local/bin/bazel
+# optional (GUI):
+sudo apt install -y python3-tk python3-matplotlib
+```
+
+### Build
+
+```console
+bazel build //...
+```
+
+### GUI (interactive dashboard)
+
+```console
+python3 gui/observer_gui.py
+```
+
+Run as a normal user (no `sudo`). To launch a live scenario from the GUI, cache sudo first in a terminal (`sudo -v`) then press **Rulează selecția**; only the observer is elevated.
+
+### Static HTML report (`index.html`)
+
+```console
+xdg-open plots/index.html
+# or: firefox plots/index.html
+```
+
+Regenerate plots first if needed:
+
+```console
+python3 scripts/plot_results.py --format png
+xdg-open plots/index.html
+```
+
+### Run observer on a workload (CLI)
+
+```console
+sudo -v   # once; do NOT run the whole script with sudo
+./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]
+# examples:
+./run.sh io-intensive net producer
+./run.sh market-data shm consumer
+```
+
+Output: `results/<workload>-<ipc>-<role>.json` (one JSON object per second). Use `RESULTS_DIR=/path` to redirect output.
+
+### Verify
+
+```console
+sudo -v
+./verify.sh
+./verify.sh --live
+```
+
 ## Implementation
 
 ### Required observer
