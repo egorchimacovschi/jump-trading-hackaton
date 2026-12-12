@@ -36,6 +36,94 @@ for the same 8,000,000-message market-data workload, sockets need about one
 syscall per message per side, while shared memory needs about half a syscall
 per message because most synchronization stays in user space.
 
+## How to run
+
+All commands below are run from the repository root (`JumpHack/`, the directory that contains `MODULE.bazel`).
+
+### 1. Prerequisites
+
+```console
+sudo apt update
+sudo apt install -y build-essential clang llvm libbpf-dev bpftool
+```
+
+Install Bazel (Bazelisk):
+
+```console
+ARCH=$(dpkg --print-architecture)   # amd64 or arm64
+sudo curl -fL -o /usr/local/bin/bazel \
+  "https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-$ARCH"
+sudo chmod +x /usr/local/bin/bazel
+```
+
+Optional, only for the GUI/dashboard:
+
+```console
+sudo apt install -y python3-tk python3-matplotlib
+```
+
+### 2. Build
+
+```console
+bazel build //...
+```
+
+### 3. Run the GUI (interactive dashboard)
+
+```console
+python3 gui/observer_gui.py
+```
+
+- The GUI reads the committed `results/*.json` files and shows all 18 scenarios.
+- Start it as a normal user (do **not** use `sudo`).
+- To run a new live scenario from the GUI, first cache sudo credentials in a terminal: `sudo -v`, then press **Rulează selecția** in the GUI. The GUI elevates only the observer.
+
+### 4. Open the static HTML report (`index.html`)
+
+The generated static plots/report is `plots/index.html`.
+
+```console
+xdg-open plots/index.html
+```
+
+Alternative (any browser):
+
+```console
+firefox plots/index.html
+# or: google-chrome plots/index.html
+```
+
+To regenerate plots from `results/*.json` before opening:
+
+```console
+python3 scripts/plot_results.py --format png
+xdg-open plots/index.html
+```
+
+### 5. Run the observer on a workload (CLI)
+
+```console
+sudo -v   # authenticate once; do NOT run the whole script with sudo
+./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]
+```
+
+Examples:
+
+```console
+./run.sh io-intensive net producer
+./run.sh market-data shm consumer
+```
+
+Output is written to `results/<workload>-<ipc>-<role>.json` (one JSON object per second). You can change the output directory with `RESULTS_DIR=/path/to/output`.
+
+### 6. Verify
+
+```console
+sudo -v
+./verify.sh          # static checks
+./verify.sh --live   # also runs one real privileged scenario
+```
+
 ## Objectives
 
 * Learn how a process interacts with the kernel: system calls, scheduling, memory.
