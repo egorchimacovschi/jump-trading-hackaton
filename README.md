@@ -1,5 +1,37 @@
 # eBPF Market Data Observer
 
+> **Submission status:** the required observer (TODO 1-6) and the analysis are
+> complete, 18 result files are committed, a substantial bonus subset is
+> implemented, and `./verify.sh` reports no required failures. See
+> [REPORT.md](REPORT.md) for measurements, design details and live evidence.
+
+## Project at a glance
+
+This repository contains a C/eBPF/libbpf observer that attaches to a running
+process by PID and prints one JSON line per second with the process's syscall
+activity from the kernel's point of view.
+
+The required part covers:
+
+* syscall entry/exit tracking per thread,
+* per-CPU counters for completed syscalls, errors and a 5-bucket duration
+  histogram,
+* `unmatched_exits` and `start_failures` counters for lost-event accounting,
+* interval deltas and JSONL output,
+* cleanup when a thread exits.
+
+The observer also implements a bonus subset: per-syscall breakdown and top-N,
+CPU time and utilization, context switches, CPU migrations, runnable delay,
+off-CPU time, user page faults, syscall-level I/O accounting, thread lifecycle
+counters, a bounded ring buffer for slow syscalls, long CLI options, and
+PNG/SVG plotting.
+
+The 18 committed result files contain 153 samples, 104 active intervals,
+`start_failures = 0` and 6 `unmatched_exits`. The main result is structural:
+for the same 8,000,000-message market-data workload, sockets need about one
+syscall per message per side, while shared memory needs about half a syscall
+per message because most synchronization stays in user space.
+
 ## Objectives
 
 * Learn how a process interacts with the kernel: system calls, scheduling, memory.
@@ -8,40 +40,57 @@
 
 ## Statement
 
-In trading systems, a market data feed is a stream of price updates (`SYMBOL PRICE`) that must reach the consumers as fast as possible.
-Even small delays matter, and their cause is often hidden in the interaction between the application and the operating system: too many system calls, waiting for the CPU, context switches, page faults.
+In trading systems, a market data feed is a stream of price updates
+(`SYMBOL PRICE`) that must reach consumers as fast as possible. Even small
+delays matter, and their cause is often hidden in the interaction between the
+application and the operating system: too many system calls, waiting for the
+CPU, context switches or page faults.
 
-You are given a set of **producer / consumer** applications that exchange data using the IPC mechanisms studied in the course:
+You are given producer/consumer applications that exchange data using three IPC
+mechanisms:
 
-* POSIX shared memory (`shm`)
-* UNIX sockets (`unix-sock`)
-* TCP sockets (`net-sock`)
+* POSIX shared memory (`shm`),
+* UNIX sockets (`unix-sock`),
+* TCP sockets (`net-sock`).
 
-Your task is to build an **observer**: a tool that attaches to a running process (by PID) and reports, every second, what that process is doing from the **kernel's point of view**.
-The observer is built with [eBPF](https://ebpf.io/what-is-ebpf/), which allows small, verified programs to run inside the kernel when certain events happen (e.g. a system call starts or ends).
+The task is to build an **observer** that attaches to a running process by PID
+and reports, every second, what that process is doing from the kernel's point of
+view. The observer is built with [eBPF](https://ebpf.io/what-is-ebpf/), which
+lets small verified programs run inside the kernel on events such as syscall
+entry and exit.
 
-Then use the observer to compare the workloads and IPC mechanisms and explain the differences.
+The observer is then used to compare the workloads and IPC mechanisms and to
+explain the differences.
 
-## Support Code
+## Repository layout
 
 ```text
-├── MODULE.bazel .bazelversion # Bazel workspace, pinned Bazel version
+├── MODULE.bazel               # Bazel workspace
 ├── market-data/               # market data feed (producer -> consumer)
-├── cpu-intensive/             # consumer does heavy computation (Collatz)
+├── cpu-intensive/             # consumer does heavy Collatz computation
 ├── io-intensive/              # many small I/O operations
-├── example/                   # minimal eBPF syscall counter - start here
-└── observer/                  # the eBPF observer - your work goes here
-    ├── observer.bpf.c         # kernel side (eBPF programs)
-    ├── main.c                 # user side (loads programs, prints stats)
-    ├── observer.h             # types shared by both sides
-    └── BUILD.bazel
+├── example/                   # minimal eBPF syscall counter
+├── observer/
+│   ├── observer.bpf.c         # kernel side (eBPF programs and maps)
+│   ├── main.c                 # user side (load, attach, read, print JSON)
+│   ├── observer.h             # types shared by both sides
+│   └── BUILD.bazel
+├── run.sh                     # build + run one workload with the observer
+├── verify.sh                  # static checks and optional live smoke test
+├── improve_data.sh            # optional long-feed measurement helper
+├── results/                   # committed one-JSON-object-per-second samples
+├── scripts/plot_results.py    # PNG/SVG plots from results/*.json
+├── plots/                     # generated charts and index.html
+└── REPORT.md                  # analysis, bonus evidence and limitations
 ```
 
-Each workload has three variants (`shm`, `unix-sock`, `net-sock`), each with a `producer` and a `consumer`.
-In `market-data/`, the producer reads `updates.txt`, sends each update to the consumer, and the consumer stores the latest price per symbol in a hashmap.
-See [market-data/README.md](market-data/README.md) for details.
+Each workload has three variants (`shm`, `unix-sock`, `net-sock`), each with a
+producer and a consumer. In `market-data/`, the producer reads `updates.txt`,
+sends each update to the consumer, and the consumer stores the latest price per
+symbol in a hashmap. See [market-data/README.md](market-data/README.md) for
+details.
 
-### How the observer works
+## How the observer works
 
 ```text
  user space                          kernel space
@@ -52,30 +101,39 @@ See [market-data/README.md](market-data/README.md) for details.
  └──────────────┘   read maps / 1s  └─────────────────────────────┘
 ```
 
-* `observer.bpf.c` runs in the kernel on every system call of the target process and updates **BPF maps** (key-value stores shared with user space).
-* `main.c` reads the maps once per second and prints a JSON line.
+* `observer.bpf.c` runs in the kernel on syscall and scheduler events for the
+  target process and updates BPF maps.
+* `main.c` sums the per-CPU maps once per second, computes the interval delta
+  and prints one JSON line.
+* The required path uses `sys_enter`, `sys_exit` and `sched_process_exit`.
+  Optional scheduler, page-fault and migration tracepoints are attached
+  independently; if one is unavailable, the observer keeps running and the
+  required output remains valid.
+
+The observer deliberately reads no `/proc` values for the metrics it reports.
 
 ## Tasks
 
 ### 0. Getting started
 
-If this is your first eBPF program, start with [example/](example/README.md): a ~30-line program that counts the syscalls of a process.
-Build it, run it, and try the small changes suggested there before moving to the observer.
+If this is your first eBPF program, start with [example/](example/README.md): a
+small program that counts the syscalls of a process. Build it, run it, and try
+the suggested changes before moving to the observer.
 
 ### 1. Syscall observer (required)
 
-Complete the `TODO`s in `observer/`:
+The required `TODO`s are complete:
 
-| TODO | File | What to do |
-| ---- | ---- | ---------- |
-| 1 | `observer.bpf.c` | map a duration to a histogram bucket |
-| 2 | `observer.bpf.c` | on syscall entry, save the timestamp per thread |
-| 3 | `observer.bpf.c` | on syscall exit, compute duration, update histogram and error counter |
-| 4 | `observer.bpf.c` | clean up when a thread exits |
-| 5 | `main.c` | compute the difference between two samples |
-| 6 | `main.c` | read the per-CPU map and sum the values |
+| TODO | File | Implementation |
+| ---- | ---- | -------------- |
+| 1 | `observer.bpf.c` | maps a duration to one of five histogram buckets |
+| 2 | `observer.bpf.c` | saves the syscall entry timestamp per thread |
+| 3 | `observer.bpf.c` | computes duration, updates histogram and error counter |
+| 4 | `observer.bpf.c` | removes per-thread state when a thread exits |
+| 5 | `main.c` | subtracts the previous sample from the current one |
+| 6 | `main.c` | reads each per-CPU map and sums all CPUs |
 
-Expected output (one line per second):
+Expected required output (one line per second):
 
 ```json
 {"timestamp":1765300000,"pid":1234,"syscall_count":5021,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[4980,35,6,0,0]}
@@ -85,60 +143,46 @@ Histogram buckets: `<10us`, `<100us`, `<1ms`, `<10ms`, `>=10ms`.
 
 ### 2. Analysis
 
-Run the observer on the consumer (and producer) of each workload and each IPC variant.
-Generate the data with `run.sh` (see [Building and Running](#building-and-running)) and write a short `REPORT.md` that answers:
+The observer was run on the consumer and producer of every workload and IPC
+variant. The committed data and the answers to the three analysis questions are
+in [REPORT.md](REPORT.md):
 
-* Which IPC mechanism makes the most system calls? Why?
-* Why does the `shm` variant behave differently from the socket ones?
-* How does the histogram change between `cpu-intensive` and `io-intensive`?
+1. Which IPC mechanism makes the most system calls, and why?
+2. Why does the `shm` variant behave differently from the socket variants?
+3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 
-### 3. Additional tasks / tie-breakers (bonus)
+### 3. Additional tasks (bonus)
 
-The required observer only reports aggregate syscall statistics for one process.
-Everything below is **not implemented** and can be used to differentiate your solution.
-Pick what you find interesting; each feature must be documented in `REPORT.md` (what it does, how it was measured, an example of output and what it shows).
+The submission implements a useful subset of the bonus list. Each implemented
+feature is documented in [REPORT.md](REPORT.md) with its meaning, output fields
+and live evidence where available.
 
-**More kernel metrics** (see [observer/README.md](observer/README.md) for definitions and suggested tracepoints):
+| Bonus area | Status |
+| ---------- | ------ |
+| Per-syscall breakdown and top-N slowest syscalls | Implemented |
+| CPU time and CPU utilization | Implemented |
+| Context switches and CPU migrations | Implemented |
+| Runnable delay and off-CPU time | Implemented |
+| User page faults | Implemented |
+| Syscall-level I/O bytes, operations and errors | Implemented |
+| Thread lifecycle counters | Implemented |
+| Ring buffer for slow syscalls | Implemented |
+| CLI interval/duration/output/threshold and `-v`/`-q` | Implemented |
+| Result plotting (PNG with SVG fallback) | Implemented |
+| RSS, minor/major fault split, block I/O latency, per-resource I/O, stack traces | Not implemented |
+| Multi-process trees, observer-overhead measurement, application metrics, tool comparison, new scenarios | Not implemented |
 
-* CPU time and CPU utilization (`sched_switch`)
-* context switches and CPU migrations (`sched_switch`, `sched_migrate_task`)
-* runnable delay: time spent waiting for a CPU (`sched_wakeup`, `sched_switch`)
-* off-CPU time, split into runnable vs. blocked
-* page faults (minor / major)
-* RSS memory
-* I/O activity: bytes and operations per file, socket or pipe
-* block I/O latency
-* thread lifecycle events (`thread_start`, `thread_exit`)
+The committed 18 result files intentionally keep the required schema. A live
+default-feed run in [REPORT.md](REPORT.md) demonstrates the optional JSON fields;
+the complete 18-file bonus regeneration is left as an optional step because it
+changes the measurement tables.
 
-**Better syscall statistics:**
+## Building and running
 
-* per-syscall breakdown (`read`, `write`, `futex`, ...) instead of a single total
-* top N slowest syscalls in each interval
-* user-space stack traces for slow syscalls (`bpf_get_stack()`)
-
-**Observer features:**
-
-* observe several processes at once (e.g. producer and consumer) or a whole process tree
-* logging with levels (`-v`, `-q`) and a separate log file for observer diagnostics
-* command line options: sampling interval, output file, duration
-* send individual events to user space with a ring buffer (`BPF_MAP_TYPE_RINGBUF`) instead of only reading counters
-* latency alerts: define a threshold and, when it is exceeded, log the evidence (which syscall, how long, was the thread waiting for a CPU)
-* measure the overhead of the observer itself on the workload
-
-**Analysis and tooling:**
-
-* a script that plots the `results/*.json` files (histograms, metrics over time)
-* new scenarios: bursts of updates, a slow consumer, extra CPU load (`stress-ng`), several consumers
-* application-level metrics (message latency, queue depth) correlated with kernel metrics
-* a comparison with existing tools (`strace -c`, `perf trace`, `bpftrace`)
-
-## Building and Running
-
-Everything runs inside the course [virtual machine](../../info/resources/README.md#virtual-machine) (Ubuntu 26.04).
+The project targets the course Ubuntu VM and was built and verified with Bazel
+9.3.3. The VM does not ship the eBPF toolchain or Bazel, so install them once.
 
 ### Setup
-
-The VM does not come with the eBPF toolchain or with Bazel, so install them once:
 
 1. Install the compiler, `libbpf` and `bpftool`:
 
@@ -147,9 +191,11 @@ The VM does not come with the eBPF toolchain or with Bazel, so install them once
    sudo apt install -y build-essential clang llvm libbpf-dev bpftool
    ```
 
-   `clang` compiles the kernel side to BPF bytecode, `bpftool` generates `vmlinux.h` and the skeleton headers, and `libbpf-dev` provides the library the user side links against.
+   `clang` compiles the kernel side to BPF bytecode, `bpftool` generates
+   `vmlinux.h` and the skeleton headers, and `libbpf-dev` provides the library
+   used by the user side.
 
-1. Install Bazel through [Bazelisk](https://github.com/bazelbuild/bazelisk), which downloads the Bazel version pinned in `.bazelversion` on first use:
+2. Install Bazel through [Bazelisk](https://github.com/bazelbuild/bazelisk):
 
    ```console
    ARCH=$(dpkg --print-architecture)    # amd64, or arm64 on Apple Silicon
@@ -158,7 +204,7 @@ The VM does not come with the eBPF toolchain or with Bazel, so install them once
    sudo chmod +x /usr/local/bin/bazel
    ```
 
-1. Check that everything is in place:
+3. Check that everything is in place:
 
    ```console
    bazel version
@@ -167,9 +213,9 @@ The VM does not come with the eBPF toolchain or with Bazel, so install them once
    ls /sys/kernel/btf/vmlinux    # the kernel must expose BTF type information
    ```
 
-### Build and run
+### Build, run and verify
 
-Build everything from the assignment directory, the one holding `MODULE.bazel`:
+Build everything from the directory holding `MODULE.bazel`:
 
 ```console
 bazel build //...
@@ -181,19 +227,50 @@ Run a workload together with the observer:
 ./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]
 ```
 
-The script builds everything, starts the producer and the consumer, attaches the observer to the chosen process (`consumer` by default) and writes one JSON object per second to `results/<workload>-<ipc>-<role>.json`.
-Use these files for the analysis in `REPORT.md`.
+`run.sh` builds the workspace, starts the producer and consumer in the variant
+directory, attaches the observer to the chosen PID and writes one JSON object per
+second to `results/<workload>-<ipc>-<role>.json`.
 
-The observer also accepts optional `--interval`, `--duration`, `--output`,
-`--slow-threshold-us`, `-v` and `-q` arguments; `./observer PID` remains the
-default 1 s/stdout/Ctrl-C mode. Bonus fields, plotting and the no-root
-limitation are documented in `REPORT.md`. Generate PNG/SVG plots with:
+Run the checks:
+
+```console
+./verify.sh
+```
+
+For the privileged runtime smoke test, authenticate once and run the script as
+your normal user:
+
+```console
+sudo -v
+./verify.sh --live
+```
+
+Do **not** prefix `run.sh` or `verify.sh` with `sudo`. They elevate only the
+observer when needed; running Bazel as root can make it follow user-owned
+`bazel-*` symlinks and fail to load external repositories.
+
+The optional long-feed helper regenerates all 18 results and temporarily scales
+the market-data input before restoring it:
+
+```console
+bash improve_data.sh
+python3 scripts/plot_results.py --format png
+```
+
+`improve_data.sh` is a measurement helper, not part of the required runtime. The
+tracked workload sources and the shipped `market-data/updates.txt` are unchanged
+in the submitted tree.
+
+The observer also accepts `--interval`, `--duration`, `--output`,
+`--slow-threshold-us`, `-v` and `-q`; `./observer PID` remains the default
+1-second/stdout/Ctrl-C mode. Generate plots with:
 
 ```console
 python3 scripts/plot_results.py --format png   # or --format svg
 ```
 
-You can also run the binaries by hand (the producer must start first and input files are opened relative to the variant directory):
+You can also run the binaries by hand. The producer must start first and input
+files are opened relative to the variant directory:
 
 ```console
 cd market-data/shm/
@@ -221,18 +298,23 @@ Useful targets:
 
 ## Evaluation
 
-There is no automatic checker: the captured events depend on the kernel, the VM and the load of the system.
-Your solution is evaluated based on:
+There is no automatic checker: captured events depend on the kernel, the VM and
+the system load. The solution is evaluated based on:
 
-* the `results/*.json` files you generate with `run.sh` (committed with your solution)
-* the explanations in `REPORT.md`
-* a short presentation of your observer
+* the `results/*.json` files generated with `run.sh`,
+* the explanations in `REPORT.md`,
+* a short presentation of the observer.
 
-## Restrictions
+## Restrictions and compliance
 
-* The observer must be written in C, using eBPF and `libbpf`.
-* Do not read `/proc` for metrics that can be collected with eBPF.
-* Do not modify the workloads (you may add new ones for testing).
+* The observer is written in C and uses eBPF and `libbpf`.
+* The observer does not read `/proc` for metrics that can be collected with eBPF.
+* The workload source code is unmodified. The optional long-feed helper writes a
+  temporary larger `market-data/updates.txt` for measurement and restores the
+  original file on exit; the submitted `updates.txt` is the shipped 100-line
+  input.
+* The committed results use the required JSON schema; optional bonus fields are
+  additive and are documented with live evidence in `REPORT.md`.
 
 ## Resources
 
