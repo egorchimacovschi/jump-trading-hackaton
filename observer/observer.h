@@ -5,6 +5,9 @@
 /* <10us, <100us, <1ms, <10ms, >=10ms */
 #define SYSCALL_HIST_BUCKETS 5
 
+/* Upper bound for the per-syscall arrays (x86_64 uses well below this). */
+#define MAX_SYSCALLS 1024
+
 struct syscall_stats {
 	/* Completed syscalls, bucketed by duration. */
 	__u64 duration_hist[SYSCALL_HIST_BUCKETS];

@@ -24,7 +24,7 @@ genrule(
         ":vmlinux_h",
     ],
     outs = ["observer.bpf.o"],
-    cmd = "clang -g -O2 -target bpf -I$(RULEDIR) -c $(location observer.bpf.c) -o $@",
+    cmd = "clang -g -O2 -target bpf -Wno-missing-declarations -I$(RULEDIR) -c $(location observer.bpf.c) -o $@",
 )
 
 genrule(

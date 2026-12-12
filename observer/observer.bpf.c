@@ -24,6 +24,27 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, MAX_SYSCALLS);
+	__type(key, __u32);
+	__type(value, __u64);
+} syscall_counts SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, MAX_SYSCALLS);
+	__type(key, __u32);
+	__type(value, __u64);
+} syscall_time_ns SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, MAX_SYSCALLS);
+	__type(key, __u32);
+	__type(value, __u64);
+} syscall_max_ns SEC(".maps");
+
 static __always_inline bool is_target(__u64 pid_tgid)
 {
 	return (pid_tgid >> 32) == target_tgid;
@@ -77,6 +98,11 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	__u64 delta;
 	struct syscall_stats *s;
 	__u32 bucket;
+	long id;
+	__u32 sid;
+	__u64 *count;
+	__u64 *total;
+	__u64 *max;
 
 	pid_tgid = bpf_get_current_pid_tgid();
 	if (!is_target(pid_tgid))
@@ -102,6 +128,23 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 
 	if (ctx->ret < 0)
 		s->errors++;
+
+	id = ctx->id;
+	if (id >= 0 && id < MAX_SYSCALLS) {
+		sid = id;
+
+		count = bpf_map_lookup_elem(&syscall_counts, &sid);
+		if (count)
+			(*count)++;
+
+		total = bpf_map_lookup_elem(&syscall_time_ns, &sid);
+		if (total)
+			*total += delta;
+
+		max = bpf_map_lookup_elem(&syscall_max_ns, &sid);
+		if (max && delta > *max)
+			*max = delta;
+	}
 
 	return 0;
 }
