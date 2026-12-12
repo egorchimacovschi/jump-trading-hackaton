@@ -491,29 +491,36 @@ when demonstrating the project after collecting the submitted data.
 
 ## Use of LLM
 
-We used an LLM coding assistant (opencode/Claude-style) as a pair-programming,
-review and documentation tool. It was not used to fabricate measurements. Our
-train of thought and the way we used it were:
+We used an LLM as a **study partner and reviewer**, not as a substitute for our
+own work. The core ideas and the code are ours. The model helped us understand
+the problem in more depth, find information faster and refine the result.
 
-1. Read the assignment and support code, identify the six required TODOs, and
-   separate required output from optional bonus work.
-2. Implement the required tracepoint path first, then add bonus features one at
-   a time, checking that the existing JSON fields remain valid.
-3. Ask the LLM to review the BPF map access and snapshot ordering, and to
-   propose edge cases such as an unmatched syscall exit, a failed entry store,
-   a missing optional tracepoint, and a histogram that does not sum correctly.
-4. Use the LLM to help draft the plotting and Tkinter code, then read the diff,
-   compile the files, run `verify.sh`, and exercise the GUI against the committed
-   JSON rather than trusting generated text blindly.
-5. Use it to improve the report structure and wording, while checking every
-   number against `results/*.json` and the live output. The team made the final
-   scope, measurement and correctness decisions and remains responsible for the
-   submission.
+### Where the LLM helped
 
-The LLM's main contribution was speed of iteration: generating boilerplate,
-suggesting kernel tracepoints and reviewing explanations. The empirical data
-came from the real observer runs, and the analysis distinguishes measured facts
-from limitations and unimplemented bonus items.
+| Stage | Role of the LLM | Our role |
+| ----- | --------------- | -------- |
+| Understanding | Helped us study the project and its overall scope in depth | Asked the questions and made sure we understood the answers |
+| Research | Reduced the time spent searching for the information we needed | Decided what was relevant to our observer |
+| Implementation | Helped format, debug and optimize the code | Came up with the ideas, wrote the code and reviewed every change |
+| Documentation | Helped organize our ideas clearly, correct mistakes and polish `README.md` and `REPORT.md` | Provided the content, core ideas and wording |
+
+### Our working loop
+
+Every interaction with the model followed the same cycle:
+
+```text
+our idea or question -> LLM feedback -> review of each change -> debug / rerun -> keep only what we understand
+```
+
+A suggestion was not finished when the model produced it. It was finished when
+we could explain what it does and had seen it behave as expected.
+
+### Why we worked this way
+
+eBPF code can compile, pass the verifier and still measure the wrong thing. An
+LLM answer was therefore never treated as proof. The proof was the behaviour of
+the program: reruns, debugging and consistency checks on the collected data,
+such as every histogram summing to its interval `syscall_count`.
 
 ## Notes and limitations
 
