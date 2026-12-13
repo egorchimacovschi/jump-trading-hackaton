@@ -2,26 +2,11 @@
 
 **Team 9 — Egor Chimacovschi, Vladislav Tamazlîcari**
 
-> **Submission status:** the required observer (TODO 1-6), the analysis and the
-> interactive dashboard are complete, 18 result files are committed, a
-> substantial bonus subset is implemented, and `./verify.sh` reports no required
-> failures. See [REPORT.md](REPORT.md) for measurements, design details, live
-> evidence and LLM usage.
-
 ## Project at a glance
 
 This repository contains a C/eBPF/libbpf observer that attaches to a running
 process by PID and prints one JSON line per second with the process's syscall
 activity from the kernel's point of view.
-
-The required part covers:
-
-* syscall entry/exit tracking per thread,
-* per-CPU counters for completed syscalls, errors and a 5-bucket duration
-  histogram,
-* `unmatched_exits` and `start_failures` counters for lost-event accounting,
-* interval deltas and JSONL output,
-* cleanup when a thread exits.
 
 The observer also implements a bonus subset: per-syscall breakdown and top-N,
 CPU time and utilization, context switches, CPU migrations, runnable delay,
@@ -208,19 +193,9 @@ details.
 
 The observer deliberately reads no `/proc` values for the metrics it reports.
 
-## Tasks
+## Task
 
-### 0. Getting started
-
-If this is your first eBPF program, start with [example/](example/README.md): a
-small program that counts the syscalls of a process. Build it, run it, and try
-the suggested changes before moving to the observer.
-
-### 1. Syscall observer (required)
-
-The required `TODO`s are complete:
-
-| TODO | File | Implementation |
+| Required | File | Implementation |
 | ---- | ---- | -------------- |
 | 1 | `observer.bpf.c` | maps a duration to one of five histogram buckets |
 | 2 | `observer.bpf.c` | saves the syscall entry timestamp per thread |
@@ -247,7 +222,7 @@ in [REPORT.md](REPORT.md):
 2. Why does the `shm` variant behave differently from the socket variants?
 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 
-### 3. Additional tasks (bonus)
+### 3. Additional tasks 
 
 The submission implements a useful subset of the bonus list. Each implemented
 feature is documented in [REPORT.md](REPORT.md) with its meaning, output fields
@@ -273,9 +248,6 @@ The 18 committed result files include these optional fields.
 [REPORT.md](REPORT.md) also shows a short live run on the default input.
 
 ## Building and running
-
-The project targets the course Ubuntu VM and was built and verified with Bazel
-9.3.3. The VM does not ship the eBPF toolchain or Bazel, so install them once.
 
 ### Setup
 
@@ -436,38 +408,12 @@ Both team members contributed equally. The work was split into two complementary
 - **Visualization:** implemented the graphical interface for exploring collected results (`gui/observer_gui.py`, with plotting support in `scripts/plot_results.py` / `plots/`).
 
 ### Egor Chimacovschi — observer implementation
-- **Kernel-side tracing (`observer/observer.bpf.c`):** mapped syscall durations to histogram buckets (TODO 1), recorded per-thread entry timestamps (TODO 2), computed durations and updated histogram/error counters on exit (TODO 3), and cleaned up per-thread state on thread exit (TODO 4).
-- **User-side aggregation (`observer/main.c`):** summed per-CPU maps and computed deltas between consecutive samples (TODOs 5–6), emitting the required JSON output.
+- **Kernel-side tracing (`observer/observer.bpf.c`):** mapped syscall durations to histogram buckets, recorded per-thread entry timestamps, computed durations and updated histogram/error counters on exit, and cleaned up per-thread state on thread exit.
+- **User-side aggregation (`observer/main.c`):** summed per-CPU maps and computed deltas between consecutive samples, emitting the required JSON output.
 - **Integration:** connected kernel probes to user-space reporting and validated end-to-end observer runs.
 
 ### Shared responsibility
 Both parts depend on each other: the observer produces the measurements, while the documentation and visualization make them analyzable and presentable. Both members share responsibility for the final submission.
-
-## Submission package
-
-Team 9 archive name: **`9_Egor_Vladislav.zip`**. The archive contains the code
-hierarchy, `README.md`, `REPORT.md`, all 18 committed `results/*.json` files, the
-dashboard under `gui/`, plots, and the build/run scripts (`run.sh`,
-`submission.sh`, `verify.sh`). The report documents the LLM-assisted workflow,
-the GUI feature, measurement method, analysis and limitations.
-
-## Grading
-
-| Part | Points |
-| ---- | ------ |
-| Syscall observer (TODO 1-6) | 50 |
-| Analysis (`REPORT.md`) | 30 |
-| Code quality | 10 |
-| Additional tasks (bonus) | up to 30 |
-
-## Evaluation
-
-There is no automatic checker: captured events depend on the kernel, the VM and
-the system load. The solution is evaluated based on:
-
-* the `results/*.json` files generated with `run.sh`,
-* the explanations in `REPORT.md`,
-* a short presentation of the observer.
 
 ## Restrictions and compliance
 
@@ -479,10 +425,3 @@ the system load. The solution is evaluated based on:
   input.
 * The committed results contain the required JSON fields and the optional bonus
   fields.
-
-## Resources
-
-* [What is eBPF?](https://ebpf.io/what-is-ebpf/)
-* [libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap) - minimal eBPF examples
-* [BPF map types](https://docs.kernel.org/bpf/maps.html)
-* [Tracepoints list](https://docs.kernel.org/trace/events.html): `sudo cat /sys/kernel/tracing/available_events`

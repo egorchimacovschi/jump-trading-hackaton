@@ -12,8 +12,8 @@ Both team members contributed equally. The work was split into two complementary
 - **Visualization:** implemented the graphical interface for exploring collected results (`gui/observer_gui.py`, with plotting support in `scripts/plot_results.py` / `plots/`).
 
 ### Egor Chimacovschi — observer implementation
-- **Kernel-side tracing (`observer/observer.bpf.c`):** mapped syscall durations to histogram buckets (TODO 1), recorded per-thread entry timestamps (TODO 2), computed durations and updated histogram/error counters on exit (TODO 3), and cleaned up per-thread state on thread exit (TODO 4).
-- **User-side aggregation (`observer/main.c`):** summed per-CPU maps and computed deltas between consecutive samples (TODOs 5–6), emitting the required JSON output.
+- **Kernel-side tracing (`observer/observer.bpf.c`):** mapped syscall durations to histogram buckets, recorded per-thread entry timestamps, computed durations and updated histogram/error counters on exit, and cleaned up per-thread state on thread exit.
+- **User-side aggregation (`observer/main.c`):** summed per-CPU maps and computed deltas between consecutive samples, emitting the required JSON output.
 - **Integration:** connected kernel probes to user-space reporting and validated end-to-end observer runs.
 
 ### Shared responsibility
@@ -403,7 +403,7 @@ syscalls**, mainly `fsync`, visible as a move from the `<10us` bucket into `<1ms
 
 ## Verification and live evidence
 
-The static suite builds the workspace, checks the TODO implementations, checks
+The static suite builds the workspace, checks the implementations, checks
 formatting and shell syntax, validates all 18 result files, checks the report and
 bonus documentation, and verifies the committed deliverables.
 
